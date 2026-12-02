@@ -6,7 +6,34 @@ Format conforms to [pub.dev CHANGELOG guidelines](https://dart.dev/tools/pub/pac
 
 ## [Unreleased]
 
-（目前無待發項目——`2.18.0` 已於下方發布，三套件共用版號 lockstep。）
+（目前無待發項目——`2.19.0` 已於下方發布。）
+
+## 2.19.0 - 2026-12-02
+
+> **三套件版號 lockstep minor，無 BREAKING、既有公開 API 不變（無移除、無改簽章）。** 本版新增通行證模式（`livebuy_flutter`，additive），
+> 並把原生依賴升到 `4.35.0`：Android `tv.livebuy:livebuy:4.34.0` → `4.35.0`，iOS 下限 podspec `~> 4.33` → `~> 4.35`、`Package.swift`
+> `from: "4.33.0"` → `"4.35.0"`（plugin 呼叫 4.35.0 才有的通行證 API，屬必要升級）。新增公開 API，所以判定 minor。
+> **host 須三套件一起升到 `2.19.0`；iOS host 需能解析到 `LivebuySDK` 4.35.0 以上。**
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`／`flutter analyze`、Android plugin 單元測試）；Android pin 以 example 跑 plugin 測試並確認解析
+> `4.35.0`；iOS 以已發佈 `v4.35.0` xcframework 對 plugin 做 Swift typecheck。通行證模式的 wire 層已在後端 develop 實打（換發、Bearer、店家不符、撤銷、
+> 登入綁會員），**Flutter 端未經模擬器或真機實測**。
+
+### Added（`livebuy_flutter`）
+
+- `LBConfigOptions.accessToken(accessTokenProvider:, shopId:, memberId:, memberName:, …)`：App 內不放 apiKey／secret。原生 SDK 需要通行證時
+  經 `tv.livebuy/sdk` 呼叫 Dart 的 provider（host 在裡面打自家伺服器，伺服器再呼叫 Livebuy Open API 換發），請求改送
+  `Authorization: Bearer <token>`。新增 `LBAccessTokenProvider`、`LBAccessToken`、`LBAccessTokenRequest`、`LBAccessTokenReason`。
+- 快取、到期前續期、被拒重取、`login` 先換綁會員通行證、`clearUser()` 改訪客，都由原生 core 處理；`memberId` 讓開 App 已登入時第一張就綁會員。
+- provider 失敗或 15 秒內沒回應，該次請求失敗，不會改送 HMAC。
+- 既有 `LBConfigOptions(apiKey:, secret:, …)` 行為不變。
+- **前提**：需後端 `sdk-short-lived-token` 在正式機上線才可用（develop 已上線）；未改用通行證模式的 host 不受影響。
+  遷移說明見 [`docs/migration/sdk-access-token.md`](../docs/migration/sdk-access-token.md)。
+
+### Changed（`livebuy_flutter`）
+
+- 原生依賴升到 `4.35.0`（`flutter-native-pin-4-35-0-core`）：Android `tv.livebuy:livebuy:4.34.0` → `4.35.0`；iOS podspec `LivebuySDK ~> 4.33` → `~> 4.35`、
+  `Package.swift` `from: "4.33.0"` → `"4.35.0"`。CocoaPods host 把 Podfile 中 `LivebuySDK` 的 podspec URL 改指 `v4.35.0` 並 `pod update LivebuySDK`；
+  SwiftPM host 重新解析即可。
 
 ## 2.18.0 - 2026-11-27
 

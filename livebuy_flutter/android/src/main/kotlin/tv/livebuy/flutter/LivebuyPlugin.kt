@@ -35,6 +35,12 @@ class LivebuyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pluginScope = CoroutineScope(Dispatchers.IO)
 
+    // sdk-access-token-flutter-core: native → Dart token requests over `tv.livebuy/sdk`,
+    // invoked on the main thread as Flutter requires.
+    private val accessTokenRelay = AccessTokenRelay { method, arguments, reply ->
+        mainHandler.post { methodChannel.invokeMethod(method, arguments, reply) }
+    }
+
     // flutter-android-auto-pip-entry — the host Activity, needed so the player view can arm OS
     // auto-PiP + call PiPHelper.enterPiP. Unlike RN's ReactApplicationContext.currentActivity, a
     // Flutter FlutterPlugin does not natively hold an Activity; we track it via ActivityAware.
@@ -211,24 +217,51 @@ class LivebuyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
                 val user = if (displayName != null || avatarUrl != null || externalUserId != null)
                     LBUser(displayName = displayName ?: "", avatarUrl = avatarUrl, externalUserId = externalUserId)
                 else null
+                // sdk-access-token-flutter-core: Dart sends `useAccessToken: true` for
+                // `LBConfigOptions.accessToken`; tokens then come from Dart through the relay.
+                // Every configure ends the previous configure's waiting token requests.
+                val useAccessToken: Boolean = call.argument("useAccessToken") ?: false
+                val memberId: String? = call.argument("memberId")
+                val memberName: String? = call.argument("memberName")
+                accessTokenRelay.reset()
                 pluginScope.launch {
                     try {
-                        LivebuySDK.configure(
-                            context = appContext,
-                            apiKey = apiKey,
-                            secret = secret,
-                            shopId = shopId,
-                            apiVersion = apiVersion,
-                            lang = lang,
-                            user = user,
-                            autoPipOnIntercept = autoPipOnIntercept,
-                            configFetchTimeoutMs = configFetchTimeoutMs,
-                            enableConversionAttribution = enableConversionAttribution,
-                            enablePowerProfileAdaptation = enablePowerProfileAdaptation,
-                            enableStatReporting = enableStatReporting,
-                            environment = environment,
-                            vodEndBehavior = vodEndBehavior,
-                        )
+                        if (useAccessToken) {
+                            LivebuySDK.configure(
+                                context = appContext,
+                                accessTokenProvider = accessTokenRelay.makeProvider(),
+                                shopId = shopId,
+                                memberId = memberId,
+                                memberName = memberName,
+                                apiVersion = apiVersion,
+                                lang = lang,
+                                user = user,
+                                autoPipOnIntercept = autoPipOnIntercept,
+                                configFetchTimeoutMs = configFetchTimeoutMs,
+                                enableConversionAttribution = enableConversionAttribution,
+                                enablePowerProfileAdaptation = enablePowerProfileAdaptation,
+                                enableStatReporting = enableStatReporting,
+                                environment = environment,
+                                vodEndBehavior = vodEndBehavior,
+                            )
+                        } else {
+                            LivebuySDK.configure(
+                                context = appContext,
+                                apiKey = apiKey,
+                                secret = secret,
+                                shopId = shopId,
+                                apiVersion = apiVersion,
+                                lang = lang,
+                                user = user,
+                                autoPipOnIntercept = autoPipOnIntercept,
+                                configFetchTimeoutMs = configFetchTimeoutMs,
+                                enableConversionAttribution = enableConversionAttribution,
+                                enablePowerProfileAdaptation = enablePowerProfileAdaptation,
+                                enableStatReporting = enableStatReporting,
+                                environment = environment,
+                                vodEndBehavior = vodEndBehavior,
+                            )
+                        }
                         mainHandler.post { result.success(null) }
                     } catch (e: LBError.NotConfigured) {
                         mainHandler.post {

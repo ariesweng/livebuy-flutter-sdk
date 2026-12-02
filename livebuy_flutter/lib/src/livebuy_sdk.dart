@@ -53,6 +53,11 @@ class LivebuySDK {
   /// Default [LBVodEndBehavior.loop], matching native core.
   static LBVodEndBehavior _vodEndBehavior = LBVodEndBehavior.loop;
 
+  /// Provider from the last [configure] (`sdk-access-token-flutter-core`);
+  /// `null` in HMAC mode. Native asks for tokens through the reverse
+  /// `requestAccessToken` call, served by [_onMethodCall].
+  static LBAccessTokenProvider? _accessTokenProvider;
+
   // MARK: - Configure
 
   /// Initialize the SDK. Must be called once at App launch.
@@ -87,6 +92,12 @@ class LivebuySDK {
     // the round-trip (same rationale as `_currentShopId`); the value is ALSO
     // forwarded to native below as `vodEndBehavior`.
     _vodEndBehavior = options.vodEndBehavior;
+    // sdk-access-token-flutter-core: the provider must be reachable before the
+    // native configure starts asking for its first token (the `/sdk/config`
+    // fetch), so it is set and the reverse handler installed first. A later
+    // HMAC configure clears it.
+    _accessTokenProvider = options.accessTokenProvider;
+    if (options.usesAccessToken) _ensureMethodCallHandler();
     try {
       await _invokeConfigure(options);
     } finally {
@@ -115,6 +126,11 @@ class LivebuySDK {
       'enableStatReporting': options.enableStatReporting,
       'environment': options.environment.wireName,
       'vodEndBehavior': options.vodEndBehavior.wireName,
+      // sdk-access-token-flutter-core: native picks the access-token configure
+      // when this is true; apiKey / secret above are then empty.
+      'useAccessToken': options.usesAccessToken,
+      'memberId': options.memberId,
+      'memberName': options.memberName,
     });
   }
 
@@ -910,17 +926,23 @@ class LivebuySDK {
   /// (matches iOS / Android native behaviour).
   static void setListener(LBEventListener? handler) {
     _listener = handler;
-    if (!_handlerInstalled) {
-      _channel.setMethodCallHandler(_onMethodCall);
-      _handlerInstalled = true;
-    }
+    _ensureMethodCallHandler();
     // Tell native to start dispatching (or stop).
     _channel.invokeMethod(handler != null ? 'registerListener' : 'unregisterListener');
   }
 
   // MARK: - Internal — native → Dart event dispatch
 
+  static void _ensureMethodCallHandler() {
+    if (_handlerInstalled) return;
+    _channel.setMethodCallHandler(_onMethodCall);
+    _handlerInstalled = true;
+  }
+
   static Future<Object?> _onMethodCall(MethodCall call) async {
+    if (call.method == 'requestAccessToken') {
+      return serveAccessTokenRequest(_accessTokenProvider, call.arguments);
+    }
     if (call.method != 'onSdkEvent') return null;
     final raw = call.arguments;
     final args = raw is Map ? raw.cast<Object?, Object?>() : null;
@@ -958,6 +980,32 @@ class LivebuySDK {
     } catch (_) {
       // Listener exceptions are sandboxed: report passthrough so the SDK falls back to default UI.
       return LBEventReply.passthrough.toMap();
+    }
+  }
+
+  /// Serve one native `requestAccessToken` call (`sdk-access-token-flutter-core`):
+  /// decode the request, ask [provider], return the `{token, expiresAt}` map.
+  /// Failures surface to native as a [PlatformException] (the native side turns
+  /// it into a failed SDK call; it never falls back to HMAC).
+  @visibleForTesting
+  static Future<Map<String, Object?>> serveAccessTokenRequest(
+    LBAccessTokenProvider? provider,
+    Object? arguments,
+  ) async {
+    if (provider == null) {
+      throw PlatformException(
+        code: 'NO_ACCESS_TOKEN_PROVIDER',
+        message: 'configure was not called with LBConfigOptions.accessToken',
+      );
+    }
+    final map = arguments is Map ? arguments.cast<Object?, Object?>() : const <Object?, Object?>{};
+    try {
+      final token = await provider(LBAccessTokenRequest.fromMap(map));
+      return token.toMap();
+    } on PlatformException {
+      rethrow;
+    } catch (e) {
+      throw PlatformException(code: 'ACCESS_TOKEN_PROVIDER_FAILED', message: e.toString());
     }
   }
 

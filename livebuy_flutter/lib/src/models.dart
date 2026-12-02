@@ -18,8 +18,32 @@ class LBUser {
 }
 
 class LBConfigOptions {
+  /// HMAC apiKey. Empty in access-token mode ([LBConfigOptions.accessToken]).
   final String apiKey;
+  /// HMAC secret. Empty in access-token mode ([LBConfigOptions.accessToken]) —
+  /// the app then ships no secret (`sdk-access-token-flutter-core`).
   final String secret;
+
+  /// Access-token mode (`sdk-access-token-flutter-core`): when non-null, the
+  /// native SDK sends `Authorization: Bearer <token>` instead of HMAC-signing,
+  /// and calls this provider (through the `tv.livebuy/sdk` channel) whenever it
+  /// needs a token — first use, expiring within 60 s, rejected by the backend,
+  /// or a member switch (`login`). The host normally asks its own server, which
+  /// calls the Livebuy Open API `POST /api/v1/open/sdk/token`. The SDK caches
+  /// the token; do not cache it yourself. Set only via [LBConfigOptions.accessToken].
+  final LBAccessTokenProvider? accessTokenProvider;
+
+  /// Access-token mode only: the member already logged in on the host app at
+  /// launch. The first token is then requested for this member, and a following
+  /// [LivebuySDK.login] for the same member reuses it. It does not log in by
+  /// itself — still call [LivebuySDK.login]. `null` starts with a guest token.
+  final String? memberId;
+
+  /// Access-token mode only: display name bound together with [memberId].
+  final String? memberName;
+
+  /// `true` when configured through [LBConfigOptions.accessToken].
+  bool get usesAccessToken => accessTokenProvider != null;
   /// Shop ID (base-62 encoded, e.g. `'Pw8PJ99J'`). Determines which shop's
   /// `/sdk/config` is fetched and is the scope key for the on-disk cache
   /// (`lb_sdk_config_{shopId}`). Required — Platform Key switching shops
@@ -169,8 +193,129 @@ class LBConfigOptions {
     this.enableDirectCloseButton = true,
     this.requireLoginForAddToCart = false,
     this.vodEndBehavior = LBVodEndBehavior.loop,
-  });
+  })  : accessTokenProvider = null,
+        memberId = null,
+        memberName = null;
+
+  /// Access-token mode (`sdk-access-token-flutter-core`): no apiKey / secret in
+  /// the app. See [accessTokenProvider], [memberId]. Every other option behaves
+  /// exactly as in the default constructor. Requires native iOS / Android core
+  /// with access-token support.
+  const LBConfigOptions.accessToken({
+    required LBAccessTokenProvider this.accessTokenProvider,
+    required this.shopId,
+    this.memberId,
+    this.memberName,
+    this.lang,
+    this.user,
+    this.autoPipOnIntercept = false,
+    this.apiVersion = 1,
+    this.configFetchTimeoutMs = 5000,
+    this.enableConversionAttribution = false,
+    this.enablePowerProfileAdaptation = true,
+    this.enableStatReporting = true,
+    this.environment = LBEnvironment.production,
+    this.enableDirectCloseButton = true,
+    this.requireLoginForAddToCart = false,
+    this.vodEndBehavior = LBVodEndBehavior.loop,
+  })  : apiKey = '',
+        secret = '';
 }
+
+// MARK: - Access token (sdk-access-token-flutter-core)
+
+/// Why the native SDK is asking for a token. Mirrors iOS
+/// `LBAccessTokenRequest.Reason` / Android `LBAccessTokenRequest.Reason`.
+/// [wireName] is the string carried over the method channel.
+enum LBAccessTokenReason {
+  /// First token for this binding.
+  initial('initial'),
+
+  /// The cached token expires within 60 seconds.
+  expiring('expiring'),
+
+  /// The backend rejected the token (`auth_token_expired` — also after a
+  /// revoke — or `auth_token_invalid`).
+  rejected('rejected'),
+
+  /// Member switch: [LivebuySDK.login] / `bindSession`.
+  userChanged('userChanged');
+
+  final String wireName;
+  const LBAccessTokenReason(this.wireName);
+
+  /// Unknown / missing → [initial] (informational only; the request is still served).
+  static LBAccessTokenReason fromWireName(Object? name) {
+    for (final v in LBAccessTokenReason.values) {
+      if (v.wireName == name) return v;
+    }
+    return LBAccessTokenReason.initial;
+  }
+}
+
+/// What the native SDK asks [LBConfigOptions.accessTokenProvider] for.
+class LBAccessTokenRequest {
+  final String shopId;
+
+  /// `null` = guest token (cannot log in). Non-null = a token bound to this
+  /// member; the host server MUST verify the app user really is this member
+  /// before issuing it.
+  final String? memberId;
+  final String? memberName;
+  final LBAccessTokenReason reason;
+
+  const LBAccessTokenRequest({
+    required this.shopId,
+    this.memberId,
+    this.memberName,
+    required this.reason,
+  });
+
+  /// Decode the native `requestAccessToken` arguments.
+  factory LBAccessTokenRequest.fromMap(Map<Object?, Object?> map) {
+    final memberId = map['memberId'];
+    final memberName = map['memberName'];
+    return LBAccessTokenRequest(
+      shopId: map['shopId'] as String? ?? '',
+      memberId: memberId is String ? memberId : null,
+      memberName: memberName is String ? memberName : null,
+      reason: LBAccessTokenReason.fromWireName(map['reason']),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is LBAccessTokenRequest &&
+      other.shopId == shopId &&
+      other.memberId == memberId &&
+      other.memberName == memberName &&
+      other.reason == reason;
+
+  @override
+  int get hashCode => Object.hash(shopId, memberId, memberName, reason);
+
+  @override
+  String toString() =>
+      'LBAccessTokenRequest(shopId: $shopId, memberId: $memberId, reason: ${reason.wireName})';
+}
+
+/// A token from the Livebuy Open API `POST /api/v1/open/sdk/token`.
+class LBAccessToken {
+  /// The opaque `lbt_…` token.
+  final String token;
+
+  /// Expiry as Unix seconds — pass the backend's `expires_at` straight through.
+  final int expiresAt;
+
+  const LBAccessToken({required this.token, required this.expiresAt});
+
+  /// Wire shape returned to native for `requestAccessToken`.
+  Map<String, Object?> toMap() => {'token': token, 'expiresAt': expiresAt};
+}
+
+/// Host-supplied async callback that obtains an SDK access token, normally by
+/// calling the host's own server.
+typedef LBAccessTokenProvider = Future<LBAccessToken> Function(LBAccessTokenRequest request);
 
 // MARK: - VOD end behavior (vod-end-loop-flutter-core)
 

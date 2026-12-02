@@ -6,6 +6,8 @@ public final class LivebuyPlugin: NSObject, FlutterPlugin {
 
     private static var methodChannel: FlutterMethodChannel?
     private static var bridgeListener: BridgeListener?
+    /// sdk-access-token-flutter-core: native → Dart token requests; created at register.
+    private static var accessTokenRelay: AccessTokenRelay?
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         // Method channel — SDK-level calls (configure / setUser / setLanguage / etc.)
@@ -16,6 +18,7 @@ public final class LivebuyPlugin: NSObject, FlutterPlugin {
         let instance = LivebuyPlugin()
         registrar.addMethodCallDelegate(instance, channel: methodChannel)
         Self.methodChannel = methodChannel
+        Self.accessTokenRelay = AccessTokenRelay(channel: methodChannel)
 
         // Event channel — player events (state / product / poll / error)
         let eventChannel = FlutterEventChannel(
@@ -80,18 +83,40 @@ public final class LivebuyPlugin: NSObject, FlutterPlugin {
             let user: LBUser? = (displayName != nil || avatarUrl != nil || externalUserId != nil)
                 ? LBUser(displayName: displayName ?? "", avatarUrl: avatarUrl, externalUserId: externalUserId)
                 : nil
+            // sdk-access-token-flutter-core: Dart sends `useAccessToken: true` for
+            // `LBConfigOptions.accessToken`; tokens then come from Dart through the relay.
+            // Every configure ends the previous configure's waiting token requests.
+            let useAccessToken = args?["useAccessToken"] as? Bool ?? false
+            let memberId = args?["memberId"] as? String
+            let memberName = args?["memberName"] as? String
+            Self.accessTokenRelay?.reset()
+            let tokenProvider = useAccessToken ? Self.accessTokenRelay?.makeProvider() : nil
             Task {
                 do {
-                    try await Livebuy.configure(
-                        apiKey: apiKey, secret: secret, shopId: shopId, lang: lang, user: user,
-                        autoPipOnIntercept: autoPip, apiVersion: apiVersion,
-                        configFetchTimeoutMs: configFetchTimeoutMs,
-                        enableConversionAttribution: enableConversionAttribution,
-                        enablePowerProfileAdaptation: enablePowerProfileAdaptation,
-                        enableStatReporting: enableStatReporting,
-                        environment: environment,
-                        vodEndBehavior: vodEndBehavior
-                    )
+                    if let tokenProvider = tokenProvider {
+                        try await Livebuy.configure(
+                            accessTokenProvider: tokenProvider, shopId: shopId,
+                            memberId: memberId, memberName: memberName, lang: lang, user: user,
+                            autoPipOnIntercept: autoPip, apiVersion: apiVersion,
+                            configFetchTimeoutMs: configFetchTimeoutMs,
+                            enableConversionAttribution: enableConversionAttribution,
+                            enablePowerProfileAdaptation: enablePowerProfileAdaptation,
+                            enableStatReporting: enableStatReporting,
+                            environment: environment,
+                            vodEndBehavior: vodEndBehavior
+                        )
+                    } else {
+                        try await Livebuy.configure(
+                            apiKey: apiKey, secret: secret, shopId: shopId, lang: lang, user: user,
+                            autoPipOnIntercept: autoPip, apiVersion: apiVersion,
+                            configFetchTimeoutMs: configFetchTimeoutMs,
+                            enableConversionAttribution: enableConversionAttribution,
+                            enablePowerProfileAdaptation: enablePowerProfileAdaptation,
+                            enableStatReporting: enableStatReporting,
+                            environment: environment,
+                            vodEndBehavior: vodEndBehavior
+                        )
+                    }
                     DispatchQueue.main.async { result(nil) }
                 } catch LBSDKError.notConfigured {
                     DispatchQueue.main.async {
