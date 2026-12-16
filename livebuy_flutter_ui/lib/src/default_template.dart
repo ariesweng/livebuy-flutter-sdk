@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'config_merger.dart';
 import 'default_active_event.dart';
 import 'default_activity_feed.dart';
+import 'default_moderation.dart';
 import 'default_auth_gate.dart';
 import 'default_error_state.dart';
 import 'default_goods_tracking.dart';
@@ -347,6 +348,15 @@ class DefaultPlayerTemplate {
 
   /// §1 — merged activity + chat feed view-model (host binds [DefaultActivityFeed.items]).
   final DefaultActivityFeed feed;
+
+  /// 留言檢舉 / 封鎖（sdk-comment-moderation-flutter-template，parity iOS / Android / RN
+  /// `template.moderation`）：長按選單 / 檢舉理由 / 條款同意 / 封鎖名單狀態機（自己的 `ChangeNotifier`；
+  /// host / reference-ui 以 `ListenableBuilder` 綁定）。入口只在 [DefaultModeration.isModerationEnabled]
+  /// （`sdkConfig.moderation?.enabled == true`）時存在。Zero-pixel。
+  late final DefaultModeration moderation;
+
+  /// 目前生效的 moderation config（建構時取自 [sdkConfig]，`SDK_CONFIG_REFRESHED` 時更新）。
+  LBModerationConfig? _moderationConfig;
 
   /// §2 / §3 / §4 — win unclaimed entry + claim submit + result-state view-model.
   final DefaultWinClaim winClaim;
@@ -831,6 +841,16 @@ class DefaultPlayerTemplate {
     // Defaults to the process-level `VideoFeedSnapshotCache.shared` singleton; tests inject an
     // independent instance to avoid cross-test bleed.
     VideoFeedSnapshotCache? feedSnapshotCache,
+    // sdk-comment-moderation-flutter-template — 留言檢舉 / 封鎖的 core 呼叫縫、條款同意紀錄與 config
+    // provider（皆選用）。預設：接真實 `LivebuySDK` / native-backed 同意紀錄（`NativeModerationTermsStore`，原生方法缺席時降級
+    // 為記憶體；host 注入的 store 優先）/ 本 template 持有的 config（建構時取 `sdkConfig.moderation`，隨 `SDK_CONFIG_REFRESHED` 更新）。
+    ModerationService? moderationService,
+    ModerationTermsStore? moderationTermsStore,
+    LBModerationConfig? Function()? moderationConfigProvider,
+    // comment-moderation-own-comment-flutter-template — 「自己的留言不可長按」的判斷縫（皆選用）。預設：
+    // 對 core `LivebuySDK.isOwnAuthorKey` 非同步探測並快取（未命中視為非自己）；測試 / host 可覆寫。
+    bool Function(String? author)? isOwnAuthor,
+    OwnAuthorProbe? ownAuthorProbe,
   })  : _openInAppBrowser = openInAppBrowser ?? _defaultInAppBrowserOpener,
         _openExternalUrl = openExternalUrl ?? _defaultExternalUrlOpener,
         feed = feed ?? DefaultActivityFeed(),
@@ -898,9 +918,43 @@ class DefaultPlayerTemplate {
           submitter: claimSubmitter,
           contactSubmitter: claimContactSubmitter,
         ) {
+    _moderationConfig = moderationConfigOf(sdkConfig);
+    moderation = DefaultModeration(
+      service: moderationService,
+      termsStore: moderationTermsStore,
+      configProvider: moderationConfigProvider ?? () => _moderationConfig,
+      videoIdProvider: () => _currentVideoId ?? '',
+      shopIdProvider: () => _channelShopId,
+      removeFromFeed: (authors, commentIds) => this.feed.removeChat(commentIds, authors),
+      isOwnAuthor: isOwnAuthor,
+      ownAuthorProbe: ownAuthorProbe,
+    );
     // #3 — surface backend layout keys this template version doesn't recognise.
     DefaultLayoutKeys.logUnknown('player', sdkConfig.layout?.player);
   }
+
+  /// SDK_CONFIG_REFRESHED（背景刷新 / `refreshConfig()` 成功）— 以 `params['current']` 更新 moderation
+  /// config，使入口旗標（⋯ 鈕、長按）在商家設定改變後即時生效（iOS / Android 每次讀取當下 config，Flutter
+  /// 以事件餵入）。`current` 缺 / 非 Map → 忽略。內容有變才通知 [moderation] 一次（diff-then-notify）。
+  void handleSdkConfigRefreshed(Map<String, Object?> params) {
+    final current = params['current'];
+    if (current is! Map) return;
+    final next = moderationConfigOf(SDKConfig.fromMap(current.cast<Object?, Object?>()));
+    if (moderationConfigEquals(next, _moderationConfig)) return;
+    _moderationConfig = next;
+    // comment-moderation-own-comment-flutter-template：入口剛啟用時，補探測畫面上已有的留言作者。
+    moderation.observeAuthors(feed.history.map((it) => it.author));
+    moderation.notifyConfigChanged();
+  }
+
+  /// `VIDEO_COMMENT` — 原生在「自己送出留言成功」後 dispatch（此時原生已記下作者鍵）。對 feed 內尚非自己的
+  /// 作者重查，使剛送出的留言（與同一作者鍵的舊留言）不再可長按（comment-moderation-own-comment-flutter-template）。
+  void handleVideoComment() => moderation.refreshOwnAuthors();
+
+  /// POLL_RECEIVED 的 `removed`（撤回的留言 id 清單）— 即時從 [feed] 移除對應聊天列。冪等：重複 / 已不在
+  /// 畫面的 id 不動、不通知（[DefaultActivityFeed.removeChat] 只在真的移除時通知一次）。不 gate 在
+  /// backlog 分流之外（與 [handlePinned] 同，每輪呼叫）。
+  void handlePollRemoved(Object? removed) => feed.removeChat(removedIdsOf(removed), const {});
 
   /// §2 — core delivered a personalized win (`showWin` / `WIN_RECEIVED`). Adds
   /// the win-tier item to the merged feed AND the winner to the unclaimed set
@@ -942,6 +996,9 @@ class DefaultPlayerTemplate {
       _feedSnapshotCache.save(from, feed.history, _seenPushIds);
     }
     winClaim.clear();
+    // sdk-comment-moderation-flutter-template — 檢舉 / 封鎖流程的目標留言屬於上一支影片 → 回 idle
+    // （封鎖作者集合是使用者層級，保留）。moderation 自己通知一次（與 feed 的 clear / restore 各自一次）。
+    moderation.reset();
     // flutter-replay-chat-history-reveal-template — 回放聊天游標同步歸 0（feed 即將 clear 或
     // restore，否則下一場前綴會誤判前進/倒退）。parity iOS/Android 同一行為；core 也會在換片時
     // 送 `[]`，兩路皆安全。
@@ -949,7 +1006,9 @@ class DefaultPlayerTemplate {
     activeEvent.switchVideo(from: from, to: to);
     final cached = to == null ? null : _feedSnapshotCache.snapshotFor(to);
     if (cached != null) {
-      feed.restore(cached.history);
+      // 快取快照可能含之後才被封鎖的作者 → 還原前先濾掉（單次 restore，單次通知）。
+      feed.restore(moderation.withoutBlockedAuthors(cached.history));
+      moderation.observeAuthors(feed.history.map((it) => it.author));
       _seenPushIds
         ..clear()
         ..addAll(cached.seenPushIds);
@@ -1093,8 +1152,9 @@ class DefaultPlayerTemplate {
   /// 把回放歷史 [LBComment] 映射成 chat feed row 的角色 metadata（parity iOS `replayChatRow(for:)`
   /// / Android `replayChatRow(c)`）。**`kind` 優先**（`fix-flutter-comment-kind-wire-priority-
   /// core` 補上的欄位，承接原生 SDK 已解析完成的 `LBMessageKind.rawValue`）：非 null 時直接依其值
-  /// 判型（`"host"` → 主播留言；`"host_reply"` → 主播回覆，`replyText = reply`；其餘值（含
-  /// `"comment"`）→ 觀眾留言），與 iOS/Android 對齊。僅當 `kind` 為 `null`（橋接尚未攜帶，例如
+  /// 判型（`"host"` → 主播留言；`"host_reply"` / `"greeting"` / `"ai_reply"` → 主播回覆版型，
+  /// 見下方 chat-greeting-ai-reply-flutter-template 段落；其餘值（含 `"comment"`）→ 觀眾留言），
+  /// 與 iOS/Android 對齊。僅當 `kind` 為 `null`（橋接尚未攜帶，例如
   /// 搭配舊版原生 binary）才 fallback 到舊有的 `name`/`reply` 推導：`name` 非空 → 觀眾留言
   /// （`isHost = false`）；`name` 空 + `reply` 非空 → 主播回覆（`isHost = true`，
   /// `replyText = reply`）；`name` 空 + 無 `reply` → 主播留言（`isHost = true`，無
@@ -1105,27 +1165,51 @@ class DefaultPlayerTemplate {
   /// chat-composed-text-flutter-template — 回傳的 `replyText` 改用 [LBComment.composedReply]
   /// （原生 core 已代入 `{live_master}`；缺時 getter 退回 `reply`）。**判型**仍看原始 `name` /
   /// `reply`（判型規則不因顯示文字來源改變）。
-  static (bool isHost, String? replyText) replayChatRow(LBComment comment) {
+  ///
+  /// chat-greeting-ai-reply-flutter-template — 後端回放 `/sdk/video/comments` 也會送
+  /// `kind == "ai_reply"`（AI 回覆）與 `kind == "greeting"`（歡迎訊息），回傳值因此多帶 `isAI`：
+  /// `"ai_reply"` → `(true, composedReply 非空時, true)`；`"greeting"` → 同主播回覆
+  /// `(true, composedReply 非空時, false)`。`"host_reply"` 改為空引用不帶 `replyText`（與直播
+  /// [handlePush] 一致）。名字一律由 [_replayChatFeedItem] 讀 [LBComment.composedName]（AI 名稱 /
+  /// 直播主名由原生 core 決定）。`kind == null` 的 fallback 推導不會產生 AI 回覆（`isAI == false`）。
+  static (bool isHost, String? replyText, bool isAI) replayChatRow(LBComment comment) {
     final kind = comment.kind;
     if (kind != null) {
-      if (kind == 'host') return (true, null);
-      if (kind == 'host_reply') return (true, comment.composedReply);
-      return (false, null);
+      if (kind == 'host') return (true, null, false);
+      if (kind == 'host_reply' || kind == 'greeting' || kind == 'ai_reply') {
+        final r = comment.composedReply;
+        return (true, r.isNotEmpty ? r : null, kind == 'ai_reply');
+      }
+      return (false, null, false);
     }
-    if (comment.name.isNotEmpty) return (false, null);
-    if (comment.reply.isNotEmpty) return (true, comment.composedReply);
-    return (true, null);
+    if (comment.name.isNotEmpty) return (false, null, false);
+    if (comment.reply.isNotEmpty) return (true, comment.composedReply, false);
+    return (true, null, false);
   }
 
   /// Build the merged-feed chat row for one replay-history [LBComment] (helper for
   /// [handleReplayChatRevealed]). chat-composed-text-flutter-template — name / text 改用
   /// [LBComment.composedName] / [LBComment.composedText]（缺時退回 `name` / `text`），於 row
   /// 建立當下定格。
+  ///
+  /// sdk-comment-moderation-flutter-template — `kind == 'comment'` 的留言另帶 `commentId` / `author`
+  /// （[moderationIdentity]；其他 kind 一律不帶），供長按檢舉 / 封鎖。
   static LBFeedItem _replayChatFeedItem(LBComment comment) {
-    final (isHost, replyText) = replayChatRow(comment);
+    final (isHost, replyText, isAI) = replayChatRow(comment);
+    final ident = moderationIdentity(comment.kind, comment.id, comment.author);
     return LBFeedItem.chat(comment.composedName, comment.composedText,
-        isHost: isHost, replyText: replyText);
+        isHost: isHost,
+        isAI: isAI,
+        replyText: replyText,
+        commentId: ident.commentId,
+        author: ident.author);
   }
+
+  /// 回放留言 → feed 列；本 session 已封鎖的作者不再被回放重建帶回來（濾掉的不產生列）。
+  List<LBFeedItem> _replayChatFeedItems(Iterable<LBComment> comments) => [
+        for (final c in comments)
+          if (!moderation.isAuthorBlocked(c.author)) _replayChatFeedItem(c),
+      ];
 
   /// 回放聊天 bridge：把 core `onReplayChatRevealed` 送來的「回放當前已揭露前綴」reconcile 進
   /// [feed]，使 reference-ui 的聊天 feed（只讀 [feed]，不讀 core 內部聊天緩衝）在回放也隨播放進度
@@ -1155,14 +1239,13 @@ class DefaultPlayerTemplate {
       final rows = switch (decision) {
         ReplayChatAppendDelta(:final from, :final to) => [
             ...feed.history,
-            for (final c in comments.sublist(from, to)) _replayChatFeedItem(c),
+            ..._replayChatFeedItems(comments.sublist(from, to)),
           ],
-        ReplayChatRebuild(:final to) => [
-            for (final c in comments.sublist(0, to)) _replayChatFeedItem(c),
-          ],
+        ReplayChatRebuild(:final to) => _replayChatFeedItems(comments.sublist(0, to)),
         _ => const <LBFeedItem>[],
       };
       feed.restore(rows);
+      moderation.observeAuthors(rows.map((it) => it.author));
     }
     // Cursor tracks "revealed-through" regardless of whether the feed changed — it reflects
     // what the core has told us, not whether the UI was notified (distinct concerns).
@@ -1184,15 +1267,17 @@ class DefaultPlayerTemplate {
     String? p,
     // chat-message-taxonomy ⑤ — 已格式化開賣價（onsale 商品開賣卡現價，權威輸出欄，非上游 `p`）。
     String? price,
-    // chat-message-kind ⑤ — 判型 wire 字串（narrate/comment/host/host_reply/ai_reply/onsale/event；
+    // chat-message-kind ⑤ — 判型 wire 字串（narrate/comment/host/host_reply/ai_reply/greeting/onsale/event；
     // 未知直通 raw）。新核心一律送；舊核心缺 kind 時退回既有 color 反推（backward-compat）。
     String? kind,
-    // 主播 / AI 回覆的被回覆引用內容（backend `LBPushMsg.reply`），獨立字串。
+    // 主播 / AI 回覆 / 歡迎訊息的被回覆引用內容（backend `LBPushMsg.reply`），獨立字串。
     String? reply,
     // flutter-chat-push-id-dedupe-template — POLL_RECEIVED push item 的穩定後端 id（omit-when-nil
     // 的既有 wire 欄位，`TemplateAttachment._routePollBuckets` 轉呼叫時餵入）。用於身分去重，見
     // [shouldIngestPush]。
     String? id,
+    // sdk-comment-moderation-flutter-template — 作者鍵（`kind == 'comment'` 才寫進 feed，供檢舉 / 封鎖清畫面）。
+    String? author,
   }) {
     if (!shouldIngestPush(id, _seenPushIds)) return;
     // event-join-cta-isset-ek（push.ek 版）：`kind == 'event'` 活動公告（**含 event-end**）最先判定 →
@@ -1229,19 +1314,27 @@ class DefaultPlayerTemplate {
           break;
         case 'comment':
           // 一般用戶 / 訪客留言 → chat row 帶暱稱，isHost=false，不去重。
-          feed.onChat(userName, text);
+          // sdk-comment-moderation-flutter-template：帶 commentId / author 供長按檢舉 / 封鎖；已封鎖作者直接略過
+          // （不 append、不通知）。
+          if (moderation.isAuthorBlocked(author)) return;
+          final ident = moderationIdentity('comment', id, author);
+          feed.onChat(userName, text, commentId: ident.commentId, author: ident.author);
+          moderation.observeAuthor(ident.author);
           break;
         case 'host':
         case 'host_reply':
         case 'ai_reply':
+        case 'greeting':
         case 'event':
           // 主播訊息 / 活動結束：帶 event / promo metadata（`eid>0` / `ct` / `p`）→ DE-DUPED 系統
           // 通知；其餘主播留言 → chat row 帶暱稱 + 角色 metadata。維持既有去重語意。
+          // chat-greeting-ai-reply-flutter-template — `greeting`（歡迎訊息）同主播回覆版型：
+          // isHost=true、引用（非空）→ replyText、isAI=false；名字 = composed_name（直播主名，原生組好）。
           if (isSystemNoticePush(eid: eid, color: color, ct: ct, p: p)) {
             feed.onSystemNotice(text);
           } else {
             final isAI = kind == 'ai_reply';
-            final isReply = kind == 'host_reply' || kind == 'ai_reply';
+            final isReply = kind == 'host_reply' || kind == 'ai_reply' || kind == 'greeting';
             final r = (isReply && reply != null && reply.isNotEmpty) ? reply : null;
             feed.onChat(userName, text, isHost: true, isAI: isAI, replyText: r);
           }
@@ -1309,6 +1402,9 @@ class DefaultPlayerTemplate {
     final st = params['state'] as String?;
     identityLabel.update(st, params['display_name'] as String?);
     if (st == 'logged_in') authGate.clearOnLogin();
+    // comment-moderation-own-comment-flutter-template — 登出 / clearUser()：原生已清空自己的作者鍵，探測快取一併
+    // 清空。刻意不綁 identityTransition.clearsViewerState（原生換使用者登入並不清作者鍵）。
+    if (st == 'logged_out') moderation.clearOwnAuthors();
     final transition = identityTransition(
         _viewerIdentity, st ?? '', params['external_user_id'] as String?);
     _viewerIdentity = transition.next;

@@ -30,6 +30,7 @@ import 'player_header_bar_view.dart';
 import 'player_shell_model.dart';
 import 'product_image_prefetch.dart';
 import 'share_fill_glyph.dart';
+import '../moderation/moderation_glyphs.dart';
 import 'subtitle_vtt_pipeline.dart';
 import 'upcoming_countdown_view.dart';
 import 'video_info_panel_view.dart';
@@ -1601,6 +1602,9 @@ class _PlayerShellViewState extends State<PlayerShellView> {
         // fix-flutter-error-screen-close-button-blocked: redraw the header when the error
         // moment appears / clears (`isErrorActive` drives resolveHeaderCloseButton).
         t.errorState,
+        // 留言檢舉與封鎖（rb-flutter-comment-moderation）：config 背景刷新讓入口旗標
+        // （`showsMoreButton`）變更時需要重繪，「⋯」才會即時取代分享鈕。
+        t.moderation,
       ],
     ];
 
@@ -1619,6 +1623,9 @@ class _PlayerShellViewState extends State<PlayerShellView> {
   Widget _buildContent(BuildContext context) {
     final theme = widget.theme;
     final m = _model;
+    // 留言檢舉與封鎖入口旗標（`template.moderation.showsMoreButton`，未啟用 / 沒有 template → false）。
+    final moderation = widget.template?.moderation;
+    final moderationEnabled = moderation?.showsMoreButton ?? false;
 
     // rb-flutter-player-shell-bottom-chrome-safearea: shared by the 4 bottom-pinned chrome call
     // sites this change closes (clean-mode exit button / floating bag / VOD side rail / LIVE
@@ -2118,6 +2125,9 @@ class _PlayerShellViewState extends State<PlayerShellView> {
                 // 重用同一個 _moreMenuOpen state + BottomSheetPresenter + 選單內容，機制不變。只在
                 // isFinishedLiveReplay 變體實際渲染「更多」按鈕時才可觸達。
                 onMore: () => _setMoreMenuOpen(true),
+                // 留言檢舉與封鎖啟用時「⋯」取代分享鈕（rb-flutter-comment-moderation，design
+                // `showMore`）；每次重繪現讀 view-model，設定晚到（SDK_CONFIG_REFRESHED）也會更新。
+                showsMore: moderationEnabled,
               ),
             ),
           ),
@@ -2345,6 +2355,14 @@ class _PlayerShellViewState extends State<PlayerShellView> {
                     _setMoreMenuOpen(false);
                     _handleRailTap(LBSideRailKind.serviceLink);
                   },
+                  // 第 3 格「封鎖名單」只在留言檢舉與封鎖啟用時注入（rb-flutter-comment-moderation）；點擊先關
+                  // 本選單、再開封鎖名單（單一 sheet 語意，與分享 / 客服一致）。
+                  onBlockList: moderationEnabled
+                      ? () {
+                          _setMoreMenuOpen(false);
+                          unawaited(moderation!.openBlockList());
+                        }
+                      : null,
                   onDismiss: () => _setMoreMenuOpen(false),
                 ),
         ),
@@ -2989,6 +3007,12 @@ class _RailMoreMenuSheet extends StatelessWidget {
   final VoidCallback? onShare;
   final VoidCallback? onContact;
 
+  /// 第 3 格「封鎖名單」（留言檢舉與封鎖啟用時才非 null，rb-flutter-comment-moderation）：非 null 時以
+  /// `block` glyph + `moderation_more_blocklist` 取代第一個不可見佔位格（設計稿 `live_more`：
+  /// `moderationEnabled ? blocklist : placeholder1`；第 4 格恆為佔位）；null（預設 / 未啟用）→ 維持既有
+  /// 2 個不可見佔位格，像素與改動前完全相同。
+  final VoidCallback? onBlockList;
+
   /// Drag-to-dismiss forwarding (rb-flutter-live-more-sheet-drag-resize-parity) — mirrors
   /// `VideoInfoPanelView.onClose`'s own call-site pattern: the caller wires this to the SAME
   /// dismiss action (`_setMoreMenuOpen(false)`) as the outer `BottomSheetPresenter.onDismiss`,
@@ -3003,6 +3027,7 @@ class _RailMoreMenuSheet extends StatelessWidget {
     required this.showContact,
     this.onShare,
     this.onContact,
+    this.onBlockList,
     this.onDismiss,
   });
 
@@ -3086,7 +3111,17 @@ class _RailMoreMenuSheet extends StatelessWidget {
                   onTap: onContact,
                 ),
                 const SizedBox(width: 20),
-                _RailMoreMenuSlot(theme: theme),
+                // 第 3 格：啟用時「封鎖名單」，否則既有的隱藏佔位格。
+                if (onBlockList != null)
+                  _RailMoreMenuSlot(
+                    slotKey: LbTestKeys.liveMoreBlockList,
+                    theme: theme,
+                    icon: BlockGlyph(color: theme.text, size: 20),
+                    label: ReferenceUIStrings.text('moderation_more_blocklist'),
+                    onTap: onBlockList,
+                  )
+                else
+                  _RailMoreMenuSlot(theme: theme),
                 const SizedBox(width: 20),
                 _RailMoreMenuSlot(theme: theme),
               ],

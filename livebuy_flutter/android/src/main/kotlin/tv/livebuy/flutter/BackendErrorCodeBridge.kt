@@ -41,7 +41,7 @@ object BackendErrorCodeBridge {
     /**
      * `replayChatRevealed` comment map: the 7 existing keys (`text` / `name` / `color` /
      * `reply` / `reply_color` / `time` / `kind`) + raw keys `is_anonymous` / `host_name` /
-     * `reply_template` (omitted when null, like the core) + `composed_text` /
+     * `reply_template` / `ai_name` / `id` / `author` (omitted when null, like the core; `""` is kept) + `composed_text` /
      * `composed_name` / `composed_reply` (always present; equal to `text` / `name` / `reply`
      * when the raw keys are missing). [lang] is the language to compose in — the caller
      * passes `LivebuySDK.currentLanguage` at emit time, as the core does for its payloads.
@@ -59,6 +59,10 @@ object BackendErrorCodeBridge {
         c.isAnonymous?.let { item["is_anonymous"] = it }
         c.hostName?.let { item["host_name"] = it }
         c.replyTemplate?.let { item["reply_template"] = it }
+        // replay-chat-id-author-flutter-core: `ai_name` / `id` / `author`, omitted when null (`""` is kept).
+        c.aiName?.let { item["ai_name"] = it }
+        c.id?.let { item["id"] = it }
+        c.author?.let { item["author"] = it }
         item["composed_text"] = c.composedText(lang)
         item["composed_name"] = c.composedName(lang)
         item["composed_reply"] = c.composedReply(lang)

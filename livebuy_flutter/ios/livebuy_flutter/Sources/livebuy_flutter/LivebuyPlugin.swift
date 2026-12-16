@@ -515,6 +515,99 @@ public final class LivebuyPlugin: NSObject, FlutterPlugin {
                 }
             }
 
+        // MARK: - Comment moderation (sdk-comment-moderation-flutter-core)
+        //
+        // Thin forwarding to the native core (`Livebuy.reportComment` / `blockUser` / `unblockUser` /
+        // `fetchBlockedUsers`, sdk-comment-moderation-ios-core). `reason` range, `note` truncation and
+        // id→Int conversion all live in the core. Error wire: serverError → String(code)
+        // (+ `backend_error_code` details); not configured → `NOT_CONFIGURED`; anything else
+        // (incl. the chat rate limit, `backend_error_code == "rate_limited"`) → `LB_ERROR`.
+        // NOTE: not compile-verified in this repo — needs a native pin that ships comment moderation.
+
+        case "reportComment":
+            guard let videoId = args?["videoId"] as? String,
+                  let commentId = args?["commentId"] as? String,
+                  let reason = (args?["reason"] as? NSNumber)?.intValue else {
+                return result(FlutterError(code: "LB_ERROR", message: "reportComment requires videoId, commentId, reason", details: nil))
+            }
+            let note = args?["note"] as? String
+            Task {
+                do {
+                    try await Livebuy.reportComment(videoId: videoId, commentId: commentId, reason: reason, note: note)
+                    DispatchQueue.main.async { result(nil) }
+                } catch {
+                    let flutterError = flutterModerationFlutterError(error)
+                    DispatchQueue.main.async { result(flutterError) }
+                }
+            }
+
+        case "blockUser":
+            guard let videoId = args?["videoId"] as? String,
+                  let commentId = args?["commentId"] as? String else {
+                return result(FlutterError(code: "LB_ERROR", message: "blockUser requires videoId, commentId", details: nil))
+            }
+            Task {
+                do {
+                    let block = try await Livebuy.blockUser(videoId: videoId, commentId: commentId)
+                    DispatchQueue.main.async { result(flutterBlockResultBody(block)) }
+                } catch {
+                    let flutterError = flutterModerationFlutterError(error)
+                    DispatchQueue.main.async { result(flutterError) }
+                }
+            }
+
+        case "unblockUser":
+            guard let blockId = args?["blockId"] as? String else {
+                return result(FlutterError(code: "LB_ERROR", message: "unblockUser requires blockId", details: nil))
+            }
+            Task {
+                do {
+                    try await Livebuy.unblockUser(blockId: blockId)
+                    DispatchQueue.main.async { result(nil) }
+                } catch {
+                    let flutterError = flutterModerationFlutterError(error)
+                    DispatchQueue.main.async { result(flutterError) }
+                }
+            }
+
+        case "fetchBlockedUsers":
+            guard let shopId = args?["shopId"] as? String else {
+                return result(FlutterError(code: "LB_ERROR", message: "fetchBlockedUsers requires shopId", details: nil))
+            }
+            Task {
+                do {
+                    let users = try await Livebuy.fetchBlockedUsers(shopId: shopId)
+                    DispatchQueue.main.async { result(users.map(flutterBlockedUserBody)) }
+                } catch {
+                    let flutterError = flutterModerationFlutterError(error)
+                    DispatchQueue.main.async { result(flutterError) }
+                }
+            }
+
+        // MARK: - Moderation terms acceptance (moderation-terms-persistence-flutter-core)
+        //
+        // Device-level preference, same storage as the native view-model
+        // (`UserDefaultsModerationTermsStore`: `UserDefaults.standard`, key below). Never touches
+        // `Livebuy.` and never checks configure; `clearUser` does not clear it.
+        // NOTE: the module as a whole is gated by the native pin (see sdk-comment-moderation-flutter-core);
+        // these two cases themselves only use UserDefaults.
+
+        case "getModerationTermsAccepted":
+            result(UserDefaults.standard.bool(forKey: "lb_moderation_terms_accepted"))
+
+        case "setModerationTermsAccepted":
+            guard let accepted = args?["accepted"] as? Bool else {
+                return result(FlutterError(code: "LB_ERROR", message: "setModerationTermsAccepted requires accepted", details: nil))
+            }
+            UserDefaults.standard.set(accepted, forKey: "lb_moderation_terms_accepted")
+            result(nil)
+
+        // comment-own-author-key-flutter-core — read-only query of the native core's in-memory own author
+        // keys (recorded when this process posted a comment). Missing / non-string author → false.
+        case "isOwnAuthorKey":
+            let author = args?["author"] as? String
+            result(Livebuy.isOwnAuthorKey(author))
+
         // addcart-track ④ — token 平台結帳前回報 cart token (POST /sdk/video/addcart/track).
         case "reportCartTrack":
             guard let shopId = args?["shopId"] as? String,
@@ -1872,9 +1965,35 @@ func flutterBidFlutterError(_ error: Error) -> FlutterError {
     return FlutterError(code: "LB_ERROR", message: error.localizedDescription, details: details)
 }
 
+// MARK: - sdk-comment-moderation-flutter-core — moderation wire helpers
+
+/// `blockUser` reply dict (`{blockId, authors}`), decoded by Dart `LBBlockResult.fromMap`.
+func flutterBlockResultBody(_ block: LBBlockResult) -> [String: Any] {
+    ["blockId": block.blockId, "authors": block.authors]
+}
+
+/// One `fetchBlockedUsers` reply item (`{blockId, name, time}`), decoded by Dart `LBBlockedUser`.
+func flutterBlockedUserBody(_ user: LBBlockedUser) -> [String: Any] {
+    ["blockId": user.blockId, "name": user.name, "time": user.time]
+}
+
+/// Error wire shared by the four moderation calls. Build it inside the `catch`, before the
+/// main-queue hop (see `flutterBackendErrorCode(of:)`).
+func flutterModerationFlutterError(_ error: Error) -> FlutterError {
+    if case LBSDKError.notConfigured = error {
+        return FlutterError(code: "NOT_CONFIGURED", message: "configure() not called", details: nil)
+    }
+    let details = flutterBackendErrorDetails(for: error)
+    if let lbError = error as? LBError, case .serverError(let code, let message) = lbError {
+        return FlutterError(code: String(code), message: message, details: details)
+    }
+    return FlutterError(code: "LB_ERROR", message: error.localizedDescription, details: details)
+}
+
 /// `replayChatRevealed` comment dict: the 7 existing keys + raw keys `is_anonymous` /
-/// `host_name` / `reply_template` (omitted when nil, as in the core's `CHAT_HISTORY_LOADED`
-/// comments) + `composed_text` / `composed_name` / `composed_reply` (always present; equal to
+/// `host_name` / `reply_template` / `ai_name` + comment-moderation keys `id` / `author` (all
+/// omitted when nil, as in the core's `CHAT_HISTORY_LOADED` comments; `""` is kept) +
+/// `composed_text` / `composed_name` / `composed_reply` (always present; equal to
 /// `text` / `name` / `reply` when the raw keys are missing). `lang` is the language to compose
 /// in — the caller passes `Livebuy.currentLanguage` at emit time, as the core does.
 func flutterReplayCommentBody(_ c: LBComment, lang: String) -> [String: Any] {
@@ -1890,6 +2009,10 @@ func flutterReplayCommentBody(_ c: LBComment, lang: String) -> [String: Any] {
     if let anonymous = c.isAnonymous { item["is_anonymous"] = anonymous }
     if let hostName = c.hostName { item["host_name"] = hostName }
     if let replyTemplate = c.replyTemplate { item["reply_template"] = replyTemplate }
+    // replay-chat-id-author-flutter-core: `ai_name` / `id` / `author`, omitted when nil (`""` is kept).
+    if let aiName = c.aiName { item["ai_name"] = aiName }
+    if let id = c.id { item["id"] = id }
+    if let author = c.author { item["author"] = author }
     item["composed_text"] = c.composedText(lang: lang)
     item["composed_name"] = c.composedName(lang: lang)
     item["composed_reply"] = c.composedReply(lang: lang)

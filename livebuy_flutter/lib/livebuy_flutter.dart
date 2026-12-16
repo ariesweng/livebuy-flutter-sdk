@@ -40,6 +40,8 @@ export 'src/sdk_config.dart'
         LBSdkTheme,
         LBSdkTemplateLayout,
         LBSdkBehavior,
+        LBModerationConfig,
+        LBModerationReportReason,
         LBSdkConfigLoadFailedSource,
         LBSdkConfigLoadFailedParams,
         LBSdkConfigRefreshedParams;

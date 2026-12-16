@@ -106,6 +106,14 @@ class LBFeedItem {
   /// `LBProductSaleCard`。預設 null。
   final String? price;
 
+  /// 留言 id（sdk-comment-moderation-flutter-template）。**只有一般觀眾留言**（push / 回放
+  /// `kind == 'comment'`）才帶；主播 / AI / 歡迎 / 活動 / 系統列與舊後端缺 id 的留言為 null。供留言檢舉 /
+  /// 封鎖與 `removed` 清畫面。
+  final String? commentId;
+
+  /// 作者鍵（不透明字串；sdk-comment-moderation-flutter-template）。缺值（自動留言 / 舊後端）為 null。
+  final String? author;
+
   const LBFeedItem._({
     required this.kind,
     required this.text,
@@ -119,6 +127,8 @@ class LBFeedItem {
     this.isAI = false,
     this.replyText,
     this.price,
+    this.commentId,
+    this.author,
   });
 
   /// Build a join-tier activity item.
@@ -154,6 +164,8 @@ class LBFeedItem {
     bool isHost = false,
     bool isAI = false,
     String? replyText,
+    String? commentId,
+    String? author,
   }) =>
       LBFeedItem._(
         kind: LBFeedKind.chat,
@@ -162,6 +174,8 @@ class LBFeedItem {
         isHost: isHost,
         isAI: isAI,
         replyText: replyText,
+        commentId: commentId,
+        author: author,
       );
 
   /// Build a product-sale card item (chat-message-taxonomy ⑤ 群組① onsale). [name] = 商品名
@@ -210,6 +224,8 @@ class LBFeedItem {
         isAI: isAI,
         replyText: replyText,
         price: price,
+        commentId: commentId,
+        author: author,
       );
 }
 
@@ -358,11 +374,17 @@ class DefaultActivityFeed extends ChangeNotifier {
     bool isHost = false,
     bool isAI = false,
     String? replyText,
+    String? commentId,
+    String? author,
   }) {
     final trimmedReply = replyText?.trim();
     final reply = (trimmedReply != null && trimmedReply.isNotEmpty) ? trimmedReply : null;
     _append(LBFeedItem.chat(userName, text,
-        isHost: isHost, isAI: isAI, replyText: reply));
+        isHost: isHost,
+        isAI: isAI,
+        replyText: reply,
+        commentId: commentId,
+        author: author));
   }
 
   /// Ingest a SYSTEM / 商品推播 notice (e.g.「商品開賣」) as a chat row but DE-DUPED. The poll
@@ -468,6 +490,20 @@ class DefaultActivityFeed extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 依留言 id / 作者鍵移除聊天列（`removed` 輪詢結果、封鎖後清畫面；
+  /// sdk-comment-moderation-flutter-template）。只動 `kind == chat` 的列；**冪等**——沒有相符項目
+  /// （重複的 `removed`、項目早已被保留上限擠掉）完全不動、**不通知**並回傳 false。有移除才通知**一次**
+  /// 並回傳 true。
+  bool removeChat(Set<String> commentIds, Set<String> authors) {
+    final kept = removingChat(_items, commentIds, authors);
+    if (kept.length == _items.length) return false;
+    _items
+      ..clear()
+      ..addAll(kept);
+    notifyListeners();
+    return true;
+  }
+
   /// Restore a previously-saved history buffer (chat-history-video-switch-cache-flutter) —
   /// REPLACES the whole buffer with [items] instead of clearing to empty. Used when an in-place
   /// video switch (`DefaultPlayerTemplate.handleVideoSwitch`) lands on a videoId this session
@@ -533,4 +569,17 @@ List<LBFeedItem> trimmedByType(List<LBFeedItem> items, int chatCap, int activity
     result.add(it);
   }
   return result;
+}
+
+/// PURE：過濾掉 `commentId` 或 `author` 相符的聊天列，保留其餘順序（sdk-comment-moderation-flutter-template，
+/// parity iOS / Android / RN `removingChat`）。兩個集合皆空 → 原樣複製。只動 `kind == chat` 的列。
+List<LBFeedItem> removingChat(
+    List<LBFeedItem> items, Set<String> commentIds, Set<String> authors) {
+  if (commentIds.isEmpty && authors.isEmpty) return List.of(items);
+  return items.where((it) {
+    if (it.kind != LBFeedKind.chat) return true;
+    if (it.commentId != null && commentIds.contains(it.commentId)) return false;
+    if (it.author != null && authors.contains(it.author)) return false;
+    return true;
+  }).toList();
 }

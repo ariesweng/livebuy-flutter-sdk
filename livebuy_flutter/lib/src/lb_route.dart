@@ -29,6 +29,12 @@ enum LBRoute {
   // flutter-lbroute-eventstay-parity — event-stay heartbeat. Canonical path mirrored for four-end
   // LBRoute parity (Flutter never calls it directly; the native SDK owns the HTTP via reportEventStay).
   videoEventstay('/sdk/video/eventstay'),
+  // sdk-comment-moderation-flutter-core — comment report / block endpoints. Canonical paths mirrored for
+  // four-end LBRoute parity (Flutter never calls them directly; the native SDK owns the HTTP).
+  videoCommentReport('/sdk/video/comment/report'),
+  userBlock('/sdk/user/block'),
+  userUnblock('/sdk/user/unblock'),
+  userBlocks('/sdk/user/blocks'),
   login('/sdk/login'),
   log('/sdk/log'),
   logConfig('/sdk/log_config'),

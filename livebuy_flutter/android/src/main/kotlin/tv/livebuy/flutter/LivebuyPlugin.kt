@@ -745,7 +745,129 @@ class LivebuyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
                 }
             }
 
+            // sdk-comment-moderation-flutter-core — comment report / block, thin forwarding to the
+            // native core (`LivebuySDK.reportComment` / `blockUser` / `unblockUser` /
+            // `fetchBlockedUsers`, sdk-comment-moderation-android-core). `reason` range, `note`
+            // truncation and id→Int conversion all live in the core. Error wire: ServerError →
+            // code.toString() (+ `backend_error_code` details); NotConfigured → `NOT_CONFIGURED`;
+            // anything else (incl. the chat rate limit, `rate_limited`) → `LB_ERROR`.
+            // NOTE: not compile-verified in this repo — needs a native pin that ships comment moderation.
+            "reportComment" -> {
+                val videoId: String = call.argument("videoId")
+                    ?: return result.error("LB_ERROR", "reportComment requires videoId", null)
+                val commentId: String = call.argument("commentId")
+                    ?: return result.error("LB_ERROR", "reportComment requires commentId", null)
+                val reason: Int = (call.argument<Number?>("reason"))?.toInt()
+                    ?: return result.error("LB_ERROR", "reportComment requires reason", null)
+                val note: String? = call.argument("note")
+                pluginScope.launch {
+                    try {
+                        LivebuySDK.reportComment(videoId = videoId, commentId = commentId, reason = reason, note = note)
+                        mainHandler.post { result.success(null) }
+                    } catch (t: Throwable) {
+                        postModerationError(result, t, "reportComment failed")
+                    }
+                }
+            }
+
+            "blockUser" -> {
+                val videoId: String = call.argument("videoId")
+                    ?: return result.error("LB_ERROR", "blockUser requires videoId", null)
+                val commentId: String = call.argument("commentId")
+                    ?: return result.error("LB_ERROR", "blockUser requires commentId", null)
+                pluginScope.launch {
+                    try {
+                        val block = LivebuySDK.blockUser(videoId = videoId, commentId = commentId)
+                        val out = mapOf("blockId" to block.blockId, "authors" to block.authors)
+                        mainHandler.post { result.success(out) }
+                    } catch (t: Throwable) {
+                        postModerationError(result, t, "blockUser failed")
+                    }
+                }
+            }
+
+            "unblockUser" -> {
+                val blockId: String = call.argument("blockId")
+                    ?: return result.error("LB_ERROR", "unblockUser requires blockId", null)
+                pluginScope.launch {
+                    try {
+                        LivebuySDK.unblockUser(blockId = blockId)
+                        mainHandler.post { result.success(null) }
+                    } catch (t: Throwable) {
+                        postModerationError(result, t, "unblockUser failed")
+                    }
+                }
+            }
+
+            "fetchBlockedUsers" -> {
+                val shopId: String = call.argument("shopId")
+                    ?: return result.error("LB_ERROR", "fetchBlockedUsers requires shopId", null)
+                pluginScope.launch {
+                    try {
+                        val users = LivebuySDK.fetchBlockedUsers(shopId = shopId)
+                        val out = users.map { u ->
+                            mapOf("blockId" to u.blockId, "name" to u.name, "time" to u.time)
+                        }
+                        mainHandler.post { result.success(out) }
+                    } catch (t: Throwable) {
+                        postModerationError(result, t, "fetchBlockedUsers failed")
+                    }
+                }
+            }
+
+            // moderation-terms-persistence-flutter-core — device-level terms acceptance, same storage as
+            // the native view-model (`SharedPrefsModerationTermsStore`). Never touches `LivebuySDK` and
+            // never checks configure; `clearUser` does not clear it. Logic lives in [ModerationTermsPrefs].
+            "getModerationTermsAccepted" -> {
+                result.success(ModerationTermsPrefs.read(moderationTermsStore()))
+            }
+
+            "setModerationTermsAccepted" -> {
+                val accepted: Boolean = call.argument("accepted")
+                    ?: return result.error("LB_ERROR", "setModerationTermsAccepted requires accepted", null)
+                if (ModerationTermsPrefs.write(moderationTermsStore(), accepted)) {
+                    result.success(null)
+                } else {
+                    result.error("LB_ERROR", "setModerationTermsAccepted failed", null)
+                }
+            }
+
+            // comment-own-author-key-flutter-core — read-only query of the native core's in-memory own
+            // author keys (recorded when this process posted a comment). Missing author → false.
+            "isOwnAuthorKey" -> {
+                val author: String? = call.argument("author")
+                result.success(LivebuySDK.isOwnAuthorKey(author))
+            }
+
             else -> result.notImplemented()
+        }
+    }
+
+    /** moderation-terms-persistence-flutter-core — wraps the shared `lb_sdk_prefs` file as a [ModerationTermsPrefs.Store]. */
+    private fun moderationTermsStore(): ModerationTermsPrefs.Store {
+        val prefs = appContext.getSharedPreferences(ModerationTermsPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+        return object : ModerationTermsPrefs.Store {
+            override fun getBoolean(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
+            override fun putBoolean(key: String, value: Boolean): Boolean =
+                prefs.edit().putBoolean(key, value).commit()
+        }
+    }
+
+    /**
+     * sdk-comment-moderation-flutter-core — error wire shared by the four moderation calls. The
+     * backend code is read here, before posting (the core's `object` error subtypes are singletons
+     * whose code reflects the latest response).
+     */
+    private fun postModerationError(result: Result, t: Throwable, fallback: String) {
+        val details = BackendErrorCodeBridge.detailsFor(t)
+        when (t) {
+            is LBError.NotConfigured -> mainHandler.post {
+                result.error("NOT_CONFIGURED", "configure() not called", null)
+            }
+            is LBError.ServerError -> mainHandler.post {
+                result.error(t.code.toString(), t.message, details)
+            }
+            else -> mainHandler.post { result.error("LB_ERROR", t.message ?: fallback, details) }
         }
     }
 

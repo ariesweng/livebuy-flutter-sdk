@@ -186,6 +186,9 @@ class TemplateAttachment {
         }
         // 置頂留言（`data.top`，正交於 push 桶）維持每輪呼叫（冪等，不受 backlog gate 影響——以當前狀態覆蓋）。
         template.handlePinned(event.params['top']);
+        // sdk-comment-moderation-flutter-template — 撤回的留言 id（`removed`）即時從 feed 清掉（冪等，同樣
+        // 不受 backlog gate 影響）。
+        template.handlePollRemoved(event.params['removed']);
         // 問題4 — the native core relays the CURRENT channel `guest_comment` + `live_status` on every
         // POLL_RECEIVED (the live channel-settings refresh updates them mid-live). Re-derive
         // `chatEnabled` (`live_status == 1 && guest_comment == 1`) so a backend「開啟訪客留言」change
@@ -217,6 +220,18 @@ class TemplateAttachment {
             notice: noticeVal is String ? noticeVal : '',
           );
         }
+        return LBEventReply.acknowledge;
+
+      case LBEvent.sdkConfigRefreshed:
+        // sdk-comment-moderation-flutter-template — config 背景刷新 / `refreshConfig()` 成功：更新
+        // moderation 入口旗標。通知型事件（acknowledge），host 自己的 listener 照常收到。
+        template.handleSdkConfigRefreshed(event.params);
+        return LBEventReply.acknowledge;
+
+      case LBEvent.videoComment:
+        // comment-moderation-own-comment-flutter-template — 自己送出留言成功（原生 core 已記下作者鍵後才
+        // dispatch）→ 重查自己的作者鍵。通知型事件，host 自己的 listener 照常收到。
+        template.handleVideoComment();
         return LBEventReply.acknowledge;
 
       case LBEvent.authRequired:
@@ -458,6 +473,8 @@ class TemplateAttachment {
           // serializes it, omit-when-nil), just never read before. Powers handlePush's own id-based
           // dedup guard.
           id: _str(item['id']),
+          // sdk-comment-moderation-flutter-template — 作者鍵（核心 pollReceivedEventParams 透傳；缺 → null）。
+          author: _str(item['author']),
         );
       }
     }

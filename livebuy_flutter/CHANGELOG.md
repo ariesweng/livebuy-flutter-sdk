@@ -6,7 +6,81 @@ Format conforms to [pub.dev CHANGELOG guidelines](https://dart.dev/tools/pub/pac
 
 ## [Unreleased]
 
-（目前無待發項目——`2.19.0` 已於下方發布。）
+（目前無待發項目——`2.20.0` 已於下方發布。）
+
+## 2.20.0 - 2026-12-16
+
+> **三套件版號 lockstep minor。** 新增留言檢舉與封鎖（core／view-model／畫面）、條款同意裝置層級保留、回放留言補 `id`／`author`／`ai_name`、
+> 自己的留言不可長按、歡迎訊息與 AI 回覆版型，並把原生依賴升到 `4.36.0`：Android `tv.livebuy:livebuy:4.35.0` → `4.36.0`，iOS 下限 podspec `~> 4.35` → `~> 4.36`、
+> `Package.swift` `from: "4.35.0"` → `"4.36.0"`（plugin 呼叫 `4.36.0` 才有的檢舉／封鎖、`LBComment.id`／`author`／`aiName`、`LBMessageKind.greeting`、`isOwnAuthorKey`，屬必要升級）。
+> **前提：需原生 iOS／Android `4.36.0`**（已發佈）。**host 須三套件一起升到 `2.20.0`；iOS host 需能解析到 `LivebuySDK` 4.36.0 以上。**
+> 只有一處 Dart 源碼層 BREAKING（見下方 ⚠️ BREAKING，影響直接呼叫 `DefaultPlayerTemplate.replayChatRow` 的程式）；其餘公開 API 只新增、不移除、不改簽章，所以判定 minor
+> （比照 `2.10.0`、`2.11.0` 的 ⚠️ BREAKING 小項仍發 minor）。
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`／`flutter analyze`、golden）；plugin 對已發佈原生 `4.36.0` 編譯通過（Android `compileDebugKotlin`＋101 個單元測試、
+> iOS `swiftc -typecheck`；對 `4.35.0` 編譯會失敗於 `reportComment` 等符號）。**未經模擬器或真機實測；檢舉成功路徑（後端會寄信給商家）未對真實後端打過。**
+
+### ⚠️ BREAKING
+
+- **`DefaultPlayerTemplate.replayChatRow` 回傳多一欄**（`livebuy_flutter_ui`，`chat-greeting-ai-reply-flutter-template`，Dart 源碼層）：回傳 record 由
+  `(bool isHost, String? replyText)` 改為 `(bool isHost, String? replyText, bool isAI)`，以位置解構兩欄的外部呼叫端需改成三欄；另外回放 `host_reply` 空引用的 `replyText`
+  由 `''` 改為 `null`（與 iOS 一致）。此函式是 view-model 內部用的角色映射純函式（套件入口整檔匯出，repo 內只有測試與 `DefaultPlayerTemplate` 自己呼叫），
+  只用 `LivebuyPlayer`／`LivebuyWidget` drop-in 容器、或沒直接呼叫它的 host 不受影響。
+
+### ⚠️ 升級後行為差異
+
+- **留言檢舉與封鎖啟用時，直播底部列的分享鈕位置改放「⋯」**（`livebuy_flutter_reference_ui`，`rb-flutter-comment-moderation`）：分享收進「更多」選單。啟用條件為
+  `sdkConfig.moderation.enabled` 且原生為 `4.36.0` 以上；未啟用時底部列、更多選單、聊天 feed 與既有畫面與改動前逐像素相同。
+- 聊天室「AI」標改為實心灰底白字，主播回覆的引用改成名稱上方一行灰色引用列（含回覆圖示）；歡迎訊息 `greeting` 版型同主播回覆（`rb-flutter-chat-ai-tag-reply-line`）。
+
+### Added（`livebuy_flutter`）
+
+- **留言檢舉與封鎖**（`sdk-comment-moderation-flutter-core`）：`LivebuySDK.reportComment({videoId, commentId, reason, note})`、`blockUser({videoId, commentId})` → `LBBlockResult{blockId, authors}`、
+  `unblockUser(blockId)`、`fetchBlockedUsers(shopId)` → `List<LBBlockedUser>{blockId, name, time}`。`commentId`／`blockId` 一律是 `String`；`reason` 範圍（1..5）與 `note` 截斷由原生 core 負責，
+  Dart 只轉送。錯誤不新增型別：數字 code → `LBErrorServer`（`backendErrorCode` 為 `comment_not_found`／`report_not_allowed`／`block_not_allowed`／`block_not_found`）；
+  被限流（`rate_limited`）與未 configure 維持原樣的 `PlatformException`（`details['backend_error_code']`）。
+- `SDKConfig.moderation`（`LBModerationConfig{enabled, contactEmail, termsUrl, reportReasons}`）：自 `extensions['moderation']` 衍生，缺鍵為 `null`；`extensions` 原樣保留。
+- `LBComment.id`／`LBComment.author`／`LBComment.aiName`（皆 `String?`，缺值 `null`；`aiName` 來自 `chat-greeting-ai-name-flutter-core`）、`kind` 說明補 `greeting`、`LBRoute` 新增四個檢舉／封鎖路徑常數。
+- **條款同意裝置層級讀寫**（`moderation-terms-persistence-flutter-core`）：`LivebuySDK.getModerationTermsAccepted(): Future<bool>`、`setModerationTermsAccepted(bool accepted): Future<void>`。
+  與原生 view-model 讀寫同一份（iOS `UserDefaults.standard`、Android `SharedPreferences` 檔 `lb_sdk_prefs`，key 皆為 `lb_moderation_terms_accepted`）；不需要 `configure`，`clearUser()` 不清除；
+  `get` 只有原生回 `true` 才是 `true`。
+- **自己的留言查詢**（`comment-own-author-key-flutter-core`）：`LivebuySDK.isOwnAuthorKey(author): Future<bool>`，轉送原生查詢，供 view-model 排除自己的留言。空值不進 channel；
+  缺方法或失敗降級為 `false`。作者鍵只存記憶體：app 冷啟動後、送出任何留言之前，自己的舊留言比對不到。
+
+### Changed（`livebuy_flutter`）
+
+- 原生依賴升到 `4.36.0`（`flutter-native-pin-4-36-0-core`）：Android `tv.livebuy:livebuy:4.35.0` → `4.36.0`；iOS podspec `LivebuySDK ~> 4.35` → `~> 4.36`、`Package.swift` `from: "4.35.0"` → `"4.36.0"`。
+  CocoaPods host 把 Podfile 中 `LivebuySDK` 的 podspec URL 改指 `v4.36.0` 並 `pod update LivebuySDK`；SwiftPM host 重新解析即可。
+- **回放留言可檢舉／封鎖**（`replay-chat-id-author-flutter-core`）：`replayChatRevealed` 通道每筆 comment 在原生 `LBComment.aiName`／`id`／`author` 非 nil 時另帶 `ai_name`／`id`／`author`
+  （字串，空字串照帶，缺值整個鍵省略）：iOS `flutterReplayCommentBody`、Android `BackendErrorCodeBridge.replayCommentToMap`。Dart 解碼早已支援，搭配舊 plugin 時三者為 `null`，行為不變。
+
+### Fixed（`livebuy_flutter`）
+
+- 通行證模式的 Open API 換發路徑註解更正為 `/v1/open/sdk/token`（`models.dart`）。只改註解，行為不變。
+
+### Added（`livebuy_flutter_ui`）
+
+- **留言檢舉與封鎖 view-model**（`sdk-comment-moderation-flutter-template`）：`DefaultPlayerTemplate.moderation`（`DefaultModeration`）提供入口旗標、長按選單 → 檢舉／封鎖流程狀態機、
+  條款同意攔截、封鎖名單與操作結果（`LBModerationOutcome*`，只回型別、不含文案）；`removed` 與本 session 已封鎖的作者會從 feed 濾掉。新增選用注入點 `moderationService`／`moderationTermsStore`。
+- **條款同意預設改為裝置層級保留**（`moderation-terms-persistence-flutter-template`）：預設 store 由記憶體改為 `NativeModerationTermsStore`（讀寫 core 的 `getModerationTermsAccepted`／
+  `setModerationTermsAccepted`）；舊 plugin 缺方法（`MissingPluginException`）或失敗時降級為記憶體。host 注入的 store 一律優先，`InMemoryModerationTermsStore` 保留。
+- **自己的留言不可長按**（`comment-moderation-own-comment-flutter-template`）：`canOpenActions` 疊加非同步探測結果快取（`OwnAuthorCache`，經 core `isOwnAuthorKey`），未命中或失敗保守視為非自己；
+  `VIDEO_COMMENT` 後重查、`logged_out` 清空。新增公開 `OwnAuthorProbe`、`OwnAuthorCache`、`canOpen`；`DefaultModeration`／`DefaultPlayerTemplate` 建構子多選用參數 `isOwnAuthor`、`ownAuthorProbe`。
+  已知限制：首次長按可能早於探測完成、app 冷啟動前送出的舊留言比對不到、快取有上限。
+
+### Changed（`livebuy_flutter_ui`）
+
+- **歡迎訊息 `greeting` 改用主播回覆版型**（`chat-greeting-ai-reply-flutter-template`）：直播與回放的 `greeting` 顯示直播主名＋引用、不加 AI 標；回放的 `ai_reply` 帶 AI 標與引用；
+  `isAI` 帶進 `LBFeedItem.chat`（`LBFeedItem` 公開形狀不變）。`replayChatRow` 回傳加欄位見上方 ⚠️ BREAKING。
+
+### Added（`livebuy_flutter_reference_ui`）
+
+- **留言檢舉與封鎖畫面**（`rb-flutter-comment-moderation`，照設計稿 D12）：長按選單、檢舉理由（補充說明 200 字上限）、條款同意、封鎖名單四個畫面與 outcome toast；入口為聊天室觀眾留言長按
+  （450ms，附自訂語意動作）與直播底部列「⋯」，「更多」選單新增「封鎖名單」格。送出檢舉中 sheet 不可被關閉。被封鎖者本人看不到任何被封鎖提示。新增 12 張 golden，既有 golden 零變動。
+- 25 個 `moderation_*` 字串（zh-TW／zh-CN／en／ms-MY／id-ID，`rb-comment-moderation-i18n`）。
+
+### Changed（`livebuy_flutter_reference_ui`）
+
+- 聊天 AI 標與引用列改版（`rb-flutter-chat-ai-tag-reply-line`，照設計 D11）：新增 `ReplyGlyph`；`chat-feed-chat-roles` golden 經使用者同意重錄、新增 `chat-feed-ai-tag-reply-line` golden。
 
 ## 2.19.0 - 2026-12-02
 

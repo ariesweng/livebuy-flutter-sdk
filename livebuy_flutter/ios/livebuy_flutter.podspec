@@ -40,7 +40,11 @@ Flutter plugin for Livebuy live-shopping SDK (iOS & Android).
   #
   # `LivebuyPlugin.swift` `import LivebuySDK` and calls `Livebuy.configure(...)`,
   # so this pod must link the core `LivebuySDK` XCFramework to fully COMPILE.
-  # `~> 4.35` = CocoaPods optimistic operator, [4.35.0, 5.0.0) — floor 4.35.0 (flutter-native-pin-4-35-0-core:
+  # `~> 4.36` = CocoaPods optimistic operator, [4.36.0, 5.0.0) — floor 4.36.0 (flutter-native-pin-4-36-0-core:
+  # the plugin calls `Livebuy.reportComment` / `blockUser` / `unblockUser` / `fetchBlockedUsers` / `isOwnAuthorKey(_:)`, reads
+  # `sdkConfig.moderation`, `LBComment.id` / `author` / `aiName`, `LBPushMsg.author` / `aiName`, `LBPinnedMessage.author` and
+  # `LBMessageKind.greeting` — iOS SDK 4.36.0+).
+  # Previous floor 4.35.0 (flutter-native-pin-4-35-0-core:
   # the plugin calls `Livebuy.configure(accessTokenProvider:shopId:memberId:memberName:…)` and builds
   # `LBAccessToken` — access-token mode, iOS SDK 4.35.0+).
   # Previous floor 4.33.0 (resume-after-intercept-flutter-core:
@@ -76,7 +80,7 @@ Flutter plugin for Livebuy live-shopping SDK (iOS & Android).
   # explicitly — the `:podspec` line above (or a Livebuy spec repo listed first in
   # the Podfile's `source` lines).
   # ───────────────────────────────────────────────────────────────────────────
-  s.dependency 'LivebuySDK', '~> 4.35'
+  s.dependency 'LivebuySDK', '~> 4.36'
 
   # Flutter.framework does not contain an i386 slice, which is specific to iOS.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }

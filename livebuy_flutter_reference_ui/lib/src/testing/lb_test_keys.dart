@@ -472,4 +472,51 @@ abstract final class LbTestKeys {
   /// e.g. `activitySheetPageDot(0) == const ValueKey('lb_activity_sheet_page_dot_0')`.
   static Key activitySheetPageDot(int index) =>
       ValueKey('lb_activity_sheet_page_dot_$index');
+
+  // ── 留言檢舉與封鎖（rb-flutter-comment-moderation，design D12；值與 iOS / Android / RN 逐字相同）──
+  /// 更多選單第 3 格「封鎖名單」（僅 moderation 啟用時）。
+  static const Key liveMoreBlockList = ValueKey('lb_live_more_blocklist');
+
+  /// 長按選單（`ChatActionSheetView`）。
+  static const Key moderationActionSheet = ValueKey('lb_moderation_action_sheet');
+  static const Key moderationActionPreview = ValueKey('lb_moderation_action_preview');
+  static const Key moderationActionReport = ValueKey('lb_moderation_action_report');
+  static const Key moderationActionBlock = ValueKey('lb_moderation_action_block');
+  static const Key moderationActionBlockList = ValueKey('lb_moderation_action_blocklist');
+  static const Key moderationActionCancel = ValueKey('lb_moderation_action_cancel');
+
+  /// 聊天氣泡的長按目標（只掛在可長按的觀眾留言氣泡上）。
+  static const Key chatLineBubble = ValueKey('lb_chat_line_bubble');
+
+  static const Key moderationReportSheet = ValueKey('lb_moderation_report_sheet');
+  static const Key moderationReportNote = ValueKey('lb_moderation_report_note');
+  static const Key moderationReportNoteCounter =
+      ValueKey('lb_moderation_report_note_counter');
+  static const Key moderationReportSubmit = ValueKey('lb_moderation_report_submit');
+  static const Key moderationReportContact = ValueKey('lb_moderation_report_contact');
+  static const Key moderationTermsDialog = ValueKey('lb_moderation_terms_dialog');
+  static const Key moderationTermsScrim = ValueKey('lb_moderation_terms_scrim');
+  static const Key moderationTermsLink = ValueKey('lb_moderation_terms_link');
+  static const Key moderationTermsAgree = ValueKey('lb_moderation_terms_agree');
+  static const Key moderationTermsDecline = ValueKey('lb_moderation_terms_decline');
+  static const Key moderationBlockListSheet = ValueKey('lb_moderation_blocklist_sheet');
+  static const Key moderationBlockListLoading = ValueKey('lb_moderation_blocklist_loading');
+  static const Key moderationBlockListEmpty = ValueKey('lb_moderation_blocklist_empty');
+  static const Key moderationBlockListFailed = ValueKey('lb_moderation_blocklist_failed');
+  static const Key moderationBlockListContact = ValueKey('lb_moderation_blocklist_contact');
+
+  /// outcome toast（`ModerationOverlayView`）。
+  static const Key moderationToast = ValueKey('lb_moderation_toast');
+
+  /// 檢舉理由單選列（理由 id），例如 `moderationReportReason(3) == ValueKey('lb_moderation_report_reason_3')`。
+  static Key moderationReportReason(int id) =>
+      ValueKey('lb_moderation_report_reason_$id');
+
+  /// 封鎖名單列，例如 `moderationBlockListRow('9') == ValueKey('lb_moderation_blocklist_row_9')`。
+  static Key moderationBlockListRow(String blockId) =>
+      ValueKey('lb_moderation_blocklist_row_$blockId');
+
+  /// 封鎖名單列的「解除封鎖」鈕。
+  static Key moderationBlockListUnblock(String blockId) =>
+      ValueKey('lb_moderation_blocklist_unblock_$blockId');
 }

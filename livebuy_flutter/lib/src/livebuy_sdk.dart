@@ -790,6 +790,168 @@ class LivebuySDK {
     return e;
   }
 
+  // MARK: - Comment moderation (sdk-comment-moderation-flutter-core)
+
+  /// Report a chat comment (檢舉留言, sdk-comment-moderation-flutter-core; parity
+  /// iOS `Livebuy.reportComment(videoId:commentId:reason:note:)` / Android
+  /// `LivebuySDK.reportComment`). The native core calls
+  /// `POST /sdk/video/comment/report`; Dart only forwards.
+  ///
+  /// [commentId] is the comment's id as a `String` ([LBComment.id]). [reason]
+  /// is one of [LBModerationReportReason.id] (1..5) — Dart does **not** check
+  /// the range: the native core is the single source and fails locally with
+  /// [LBErrorServer] `code == 400` (no request sent) when it is out of range.
+  /// [note] is optional; when `null` the key is not sent (the core truncates
+  /// to 200 chars and drops an empty one).
+  ///
+  /// Errors reuse the existing mapping, no new error type: a numeric native
+  /// code → [LBErrorServer] whose [LBError.backendErrorCode] carries the raw
+  /// backend `error_code` (`comment_not_found` / `report_not_allowed`). A rate
+  /// limit (`backendErrorCode == 'rate_limited'`) and a missing `configure()`
+  /// stay the raw [PlatformException] (code `LB_ERROR` / `NOT_CONFIGURED`; read
+  /// `details['backend_error_code']`). Guests may call it (the core sends
+  /// `guest_id`).
+  static Future<void> reportComment({
+    required String videoId,
+    required String commentId,
+    required int reason,
+    String? note,
+  }) async {
+    final args = <String, Object?>{
+      'videoId': videoId,
+      'commentId': commentId,
+      'reason': reason,
+    };
+    if (note != null) args['note'] = note;
+    try {
+      await _channel.invokeMethod<void>('reportComment', args);
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  /// Block the author of a comment (封鎖留言作者, parity iOS
+  /// `Livebuy.blockUser(videoId:commentId:)` / Android `LivebuySDK.blockUser`;
+  /// `POST /sdk/user/block`). Only affects the viewer's own screen; the author
+  /// is resolved by the server from the comment. Resolves with [LBBlockResult]
+  /// (hide comments whose [LBComment.author] is in `authors`). Errors as
+  /// [reportComment] (`block_not_allowed` / `comment_not_found`).
+  static Future<LBBlockResult> blockUser({
+    required String videoId,
+    required String commentId,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'blockUser',
+        {'videoId': videoId, 'commentId': commentId},
+      );
+      return LBBlockResult.fromMap(raw ?? const {});
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  /// Undo a block (解除封鎖, parity iOS `Livebuy.unblockUser(blockId:)` /
+  /// Android `LivebuySDK.unblockUser`; `POST /sdk/user/unblock`). [blockId] is
+  /// [LBBlockResult.blockId] / [LBBlockedUser.blockId]. A missing, already
+  /// undone or someone else's block → [LBErrorServer] with
+  /// `backendErrorCode == 'block_not_found'`.
+  static Future<void> unblockUser(String blockId) async {
+    try {
+      await _channel.invokeMethod<void>('unblockUser', {'blockId': blockId});
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  /// The viewer's block list for a shop (封鎖名單, parity iOS
+  /// `Livebuy.fetchBlockedUsers(shopId:)` / Android
+  /// `LivebuySDK.fetchBlockedUsers`; `POST /sdk/user/blocks`, newest first, up
+  /// to 500). An empty list resolves `[]`; a malformed entry is skipped.
+  static Future<List<LBBlockedUser>> fetchBlockedUsers(String shopId) async {
+    try {
+      final raw = await _channel.invokeMethod<List<Object?>>(
+        'fetchBlockedUsers',
+        {'shopId': shopId},
+      );
+      return lbBlockedUsersFromList(raw);
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  // MARK: - Moderation terms acceptance (moderation-terms-persistence-flutter-core)
+
+  /// Whether the viewer already accepted the comment report / block terms
+  /// (條款同意, device-level, parity iOS `UserDefaultsModerationTermsStore` /
+  /// Android `SharedPrefsModerationTermsStore`; same storage key
+  /// `lb_moderation_terms_accepted`, so Flutter and the native view-models read
+  /// the same value). The value lives only on the device (no backend call).
+  ///
+  /// Device preference: does **not** require [configure] (never fails with
+  /// `NOT_CONFIGURED`) and [clearUser] does **not** clear it. Resolves `true`
+  /// only when the native side answers exactly `true`; anything else (`false`,
+  /// `null`, a non-bool) resolves `false`.
+  static Future<bool> getModerationTermsAccepted() async {
+    try {
+      final raw = await _channel.invokeMethod<Object?>('getModerationTermsAccepted');
+      return raw == true;
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  /// Persist the terms acceptance on the device (see
+  /// [getModerationTermsAccepted]). Pass `false` to clear it (tests / privacy
+  /// reset). Rejects (same mapping as the moderation calls) if the native
+  /// store could not be written.
+  static Future<void> setModerationTermsAccepted(bool accepted) async {
+    try {
+      await _channel.invokeMethod<void>(
+          'setModerationTermsAccepted', {'accepted': accepted});
+    } on PlatformException catch (e) {
+      throw _typedModerationError(e);
+    }
+  }
+
+  // MARK: - Own author key query (comment-own-author-key-flutter-core)
+
+  /// Whether [author] (a comment's `author` key) belongs to the viewer, i.e. was
+  /// recorded by the native core when this process posted a comment successfully
+  /// (parity iOS `Livebuy.isOwnAuthorKey(_:)` / Android
+  /// `LivebuySDK.isOwnAuthorKey`; RN `LivebuySDK.isOwnAuthorKey`). The native core
+  /// keeps the keys in memory only and [clearUser] empties them; Dart stores nothing.
+  ///
+  /// `null` / empty / whitespace-only resolves `false` without crossing the
+  /// channel; any other string is forwarded as-is (the native side trims).
+  /// Resolves `true` only when the native side answers exactly `true`. This is a
+  /// per-row UI query, so it never throws: a missing native method
+  /// ([MissingPluginException], older native plugin), [PlatformException], any
+  /// other error or a non-bool reply resolves `false` (same as before the
+  /// feature). Does not require [configure].
+  static Future<bool> isOwnAuthorKey(String? author) async {
+    if (author == null || author.trim().isEmpty) return false;
+    try {
+      final raw = await _channel.invokeMethod<Object?>('isOwnAuthorKey', {'author': author});
+      return raw == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Shared error mapping of the four moderation calls (no new error type): a
+  /// numeric native code → [LBErrorServer] (with the `backend_error_code` from
+  /// `details`); anything else (`LB_ERROR` incl. rate limit, `NOT_CONFIGURED`)
+  /// stays the raw [PlatformException].
+  static Object _typedModerationError(PlatformException e) {
+    final code = int.tryParse(e.code);
+    if (code != null) {
+      return LBErrorServer(code, e.message ?? '',
+          backendErrorCode: backendErrorCodeFromDetails(e.details));
+    }
+    return e;
+  }
+
   /// Report a cart token for a `track.mode == 'token'` platform (addcart-track ④,
   /// `POST /sdk/video/addcart/track`). Call BEFORE checkout when an
   /// [LBCartResult.track] (or CART_ADD_REQUEST `track`) carries `mode == 'token'`;

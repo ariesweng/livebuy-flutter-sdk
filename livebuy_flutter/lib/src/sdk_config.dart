@@ -72,6 +72,84 @@ class LBSdkTemplateLayout {
   }
 }
 
+/// One selectable report reason of [LBModerationConfig.reportReasons]
+/// (sdk-comment-moderation-flutter-core; parity iOS `SDKConfig.Moderation.ReportReason`).
+/// [id] is the value to pass to [LivebuySDK.reportComment]'s `reason` (1..5).
+class LBModerationReportReason {
+  final int id;
+  final String label;
+
+  const LBModerationReportReason({required this.id, required this.label});
+}
+
+/// Merchant comment-moderation settings (留言檢舉 / 封鎖), typed view of
+/// `sdkConfig.extensions['moderation']` (sdk-comment-moderation-flutter-core;
+/// parity iOS `SDKConfig.Moderation` / Android / RN `LBModerationConfig`).
+///
+/// The native config snapshot carries the raw object only inside `extensions`
+/// (no separate `moderation` key), so Dart derives it in [SDKConfig.fromMap]
+/// with [LBModerationConfig.fromRaw]. `extensions` stays untouched. The core
+/// never blocks a call because [enabled] is `false` — showing the entry points
+/// is the host's decision.
+class LBModerationConfig {
+  /// Wire `enabled`: Bool, Int `0`/`1` or a numeric String; missing → `false`.
+  final bool enabled;
+
+  /// Wire `contact_email`; `null` when absent or not a String.
+  final String? contactEmail;
+
+  /// Wire `terms_url`; `null` when absent or not a String.
+  final String? termsUrl;
+
+  /// Wire `report_reasons`: missing / null / non-List → `[]`; a malformed entry
+  /// (no integer `id` or no String `label`) is skipped, not fatal.
+  final List<LBModerationReportReason> reportReasons;
+
+  const LBModerationConfig({
+    required this.enabled,
+    this.contactEmail,
+    this.termsUrl,
+    this.reportReasons = const [],
+  });
+
+  /// PURE: raw `extensions.moderation` → [LBModerationConfig]; `null` when
+  /// [raw] is not a Map (absent key = old backend). Never throws.
+  static LBModerationConfig? fromRaw(Object? raw) {
+    if (raw is! Map) return null;
+    final reasons = raw['report_reasons'];
+    final email = raw['contact_email'];
+    final terms = raw['terms_url'];
+    return LBModerationConfig(
+      enabled: _moderationBool(raw['enabled']),
+      contactEmail: email is String ? email : null,
+      termsUrl: terms is String ? terms : null,
+      reportReasons: reasons is List
+          ? reasons.map(_moderationReason).whereType<LBModerationReportReason>().toList()
+          : const [],
+    );
+  }
+}
+
+int? _moderationInt(Object? raw) {
+  if (raw is int) return raw;
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
+bool _moderationBool(Object? raw) {
+  if (raw is bool) return raw;
+  final n = _moderationInt(raw);
+  return n != null && n != 0;
+}
+
+LBModerationReportReason? _moderationReason(Object? raw) {
+  if (raw is! Map) return null;
+  final id = _moderationInt(raw['id']);
+  final label = raw['label'];
+  if (id == null || label is! String) return null;
+  return LBModerationReportReason(id: id, label: label);
+}
+
 class SDKConfig {
   final int schemaVersion;
   final LBSdkVisibility? visibility;
@@ -80,6 +158,10 @@ class SDKConfig {
   final LBSdkTemplateLayout? layout;
   final Map<String, Object?> extensions;
 
+  /// Typed `extensions['moderation']` (sdk-comment-moderation-flutter-core);
+  /// `null` when the backend did not send it (old backend).
+  final LBModerationConfig? moderation;
+
   const SDKConfig({
     required this.schemaVersion,
     this.visibility,
@@ -87,6 +169,7 @@ class SDKConfig {
     this.behavior,
     this.layout,
     this.extensions = const {},
+    this.moderation,
   });
 
   /// SDK-built-in fallback ("no merchant settings"). Used when no cache
@@ -107,6 +190,7 @@ class SDKConfig {
       behavior: beh is Map ? const LBSdkBehavior() : null,
       layout: lay is Map ? LBSdkTemplateLayout.fromMap(lay.cast<Object?, Object?>()) : null,
       extensions: ext,
+      moderation: LBModerationConfig.fromRaw(ext['moderation']),
     );
   }
 }

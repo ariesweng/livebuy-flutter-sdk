@@ -29,7 +29,7 @@ class LBConfigOptions {
   /// and calls this provider (through the `tv.livebuy/sdk` channel) whenever it
   /// needs a token — first use, expiring within 60 s, rejected by the backend,
   /// or a member switch (`login`). The host normally asks its own server, which
-  /// calls the Livebuy Open API `POST /api/v1/open/sdk/token`. The SDK caches
+  /// calls the Livebuy Open API `POST /v1/open/sdk/token`. The SDK caches
   /// the token; do not cache it yourself. Set only via [LBConfigOptions.accessToken].
   final LBAccessTokenProvider? accessTokenProvider;
 
@@ -299,7 +299,7 @@ class LBAccessTokenRequest {
       'LBAccessTokenRequest(shopId: $shopId, memberId: $memberId, reason: ${reason.wireName})';
 }
 
-/// A token from the Livebuy Open API `POST /api/v1/open/sdk/token`.
+/// A token from the Livebuy Open API `POST /v1/open/sdk/token`.
 class LBAccessToken {
   /// The opaque `lbt_…` token.
   final String token;
@@ -2403,6 +2403,77 @@ class LBBidConfirmItem {
 
 int _asIntOrZero(Object? value) => value is num ? value.toInt() : 0;
 
+// MARK: - Comment moderation (sdk-comment-moderation-flutter-core)
+
+/// Result of [LivebuySDK.blockUser] (parity iOS / Android `LBBlockResult`).
+///
+/// [blockId] is for [LivebuySDK.unblockUser] and is a `String` (backend Int on
+/// the wire; kept String for cross-platform parity). [authors] are the blocked
+/// author keys (0..2 per block) so the host can hide comments whose
+/// `author` matches. Blocking an automated comment returns `blockId == "0"`
+/// and `authors == []` (no block record to undo).
+class LBBlockResult {
+  final String blockId;
+  final List<String> authors;
+
+  const LBBlockResult({required this.blockId, this.authors = const []});
+
+  /// Decodes the bridge reply `{blockId, authors}`. Never throws: a missing /
+  /// non-String id → `"0"` (an integral number is stringified); a missing /
+  /// non-List `authors` → `[]`, non-String entries are skipped.
+  factory LBBlockResult.fromMap(Map<Object?, Object?> map) => LBBlockResult(
+        blockId: _asModerationId(map['blockId']) ?? '0',
+        authors: map['authors'] is List
+            ? (map['authors'] as List).whereType<String>().toList()
+            : const [],
+      );
+}
+
+/// One entry of [LivebuySDK.fetchBlockedUsers] (parity iOS / Android
+/// `LBBlockedUser`). Carries no user_id / guest_id of the blocked person.
+class LBBlockedUser {
+  final String blockId;
+
+  /// The blocked person's display name at the time of blocking.
+  final String name;
+
+  /// Creation time `Y-m-d H:i:s` as sent by the backend.
+  final String time;
+
+  const LBBlockedUser({required this.blockId, required this.name, required this.time});
+
+  /// Decodes one bridge item `{blockId, name, time}`; `name` / `time` missing
+  /// or non-String → `""`. Returns `null` (via [lbBlockedUsersFromList]
+  /// skipping) when there is no usable `blockId`.
+  static LBBlockedUser? tryFromMap(Map<Object?, Object?> map) {
+    final id = _asModerationId(map['blockId']);
+    if (id == null) return null;
+    return LBBlockedUser(
+      blockId: id,
+      name: _asStringOr(map['name'], ''),
+      time: _asStringOr(map['time'], ''),
+    );
+  }
+}
+
+/// Decodes the `fetchBlockedUsers` bridge reply: null / non-List → `[]`; an
+/// entry that is not a Map or has no `blockId` is skipped (never throws).
+List<LBBlockedUser> lbBlockedUsersFromList(Object? value) {
+  if (value is! List) return const [];
+  return value
+      .whereType<Map>()
+      .map((e) => LBBlockedUser.tryFromMap(Map<Object?, Object?>.from(e)))
+      .whereType<LBBlockedUser>()
+      .toList();
+}
+
+/// String id → itself; integral number → its String; anything else → `null`.
+String? _asModerationId(Object? value) {
+  if (value is String) return value;
+  if (value is int) return value.toString();
+  return null;
+}
+
 // MARK: - Typed event-payload accessors (event-payload-typed-accessors-flutter-core)
 //
 // `LBEventListener` (event_listener.dart) flattens every event's payload into
@@ -2688,6 +2759,11 @@ class LBComment {
   /// a couple of known values, matching this model's existing all-raw-strings
   /// style (`fix-flutter-comment-kind-wire-priority-core` D1/D2). `null` when
   /// the bridge hasn't populated it yet (e.g. a stale native binary).
+  ///
+  /// Values include `"greeting"` (the welcome message) from native core
+  /// versions containing `chat-greeting-ai-name-{ios,android}-core`; an older
+  /// native core resolves a wire `greeting` to `"greeting"` too (its unknown
+  /// raw string), and a backend without wire `kind` yields `"host_reply"`.
   final String? kind;
 
   // chat-raw-compose-flutter-core — backend `sdk-i18n-raw-data` raw keys the
@@ -2706,6 +2782,26 @@ class LBComment {
   /// Wire key `reply_template` (reply with a `{live_master}` placeholder).
   final String? replyTemplate;
 
+  /// Wire key `ai_name` (chat-greeting-ai-name-flutter-core): the shop's AI
+  /// reply display name, sent by the backend only on `kind == "ai_reply"`
+  /// rows (trimmed, may be `""`). `""` is kept as `""` (distinct from `null` =
+  /// not sent). When non-empty, the native core already uses it for
+  /// [composedName]; Flutter does no name resolution of its own.
+  final String? aiName;
+
+  /// Wire key `id` (sdk-comment-moderation-flutter-core): the comment id
+  /// (`shop_video_comments.id`, backend Int → String), the `commentId` for
+  /// [LivebuySDK.reportComment] / [LivebuySDK.blockUser]. `null` = not sent
+  /// (older backend / native core). Present on `CHAT_HISTORY_LOADED` comments
+  /// from a native core with comment moderation; the `replayChatRevealed`
+  /// channel carries it once the plugin's native core pin includes
+  /// `LBComment.id` (replay-chat-id-author-flutter-core).
+  final String? id;
+
+  /// Wire key `author` (sdk-comment-moderation-flutter-core): the author key
+  /// (16 hex chars) matched against [LBBlockResult.authors]. `null` = not sent.
+  final String? author;
+
   final String? _composedText;
   final String? _composedName;
   final String? _composedReply;
@@ -2721,6 +2817,9 @@ class LBComment {
     this.isAnonymous,
     this.hostName,
     this.replyTemplate,
+    this.aiName,
+    this.id,
+    this.author,
     String? composedText,
     String? composedName,
     String? composedReply,
@@ -2756,6 +2855,9 @@ class LBComment {
         isAnonymous: _asNullableChatBool(map['is_anonymous']),
         hostName: _asNullableChatString(map['host_name']),
         replyTemplate: _asNullableChatString(map['reply_template']),
+        aiName: _asNullableChatString(map['ai_name']),
+        id: _asNullableChatString(map['id']),
+        author: _asNullableChatString(map['author']),
         composedText: _asNullableChatString(map['composed_text']),
         composedName: _asNullableChatString(map['composed_name']),
         composedReply: _asNullableChatString(map['composed_reply']),

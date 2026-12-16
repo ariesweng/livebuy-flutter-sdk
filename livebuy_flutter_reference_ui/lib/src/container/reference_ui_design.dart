@@ -19,6 +19,7 @@ import '../widget/widget_model.dart' show WidgetGoods;
 import '../widget/widget_overlay_view.dart' show WidgetOverlayView;
 import '../widget/floating_widget.dart';
 import 'chat_composer_bar.dart';
+import '../moderation/moderation_overlay_view.dart';
 
 // MARK: - ReferenceUIDesign — the design seam (Flutter parity of iOS
 //         `LivebuyReferenceUI/Container/ReferenceUIDesign.swift`, granularity A)
@@ -829,6 +830,10 @@ class MinimalDesign extends ReferenceUIDesign {
             onPresentationChange: c.onProductSheetsPresentedChange,
           ),
         ),
+        // 留言檢舉與封鎖（rb-flutter-comment-moderation，design D12）：長按選單 / 檢舉理由 / 條款同意 / 封鎖名單 /
+        // outcome toast 的宿主。壓在聊天 feed 與商品 sheet 之上、全螢幕 moments / gap-surface / composer 之下；
+        // 未啟用 / 沒有 template → 零像素、不攔截 hit。
+        ModerationOverlayView(template: c.template, theme: c.theme),
         MomentsOverlayView(
           template: c.template,
           theme: c.theme,

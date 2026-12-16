@@ -7,9 +7,12 @@ import 'package:livebuy_flutter_ui/livebuy_flutter_ui.dart'
 import '../playershell/arrow_down_glyph.dart';
 import '../playershell/bag_glyph.dart';
 import '../playershell/pin_fill_glyph.dart';
+import 'reply_glyph.dart';
 import '../reference_ui_theme.dart';
 import '../testing/lb_test_keys.dart';
 import '../i18n/i18n.dart';
+import '../moderation/moderation_long_press.dart';
+import '../moderation/moderation_screen.dart' show moderationLongPressAction;
 
 // ChatFeedView — family-2 feed-win surface 1 (merged chat-feed stream).
 //
@@ -93,9 +96,6 @@ import '../i18n/i18n.dart';
 /// On-glass primary text — white (chat / activity copy over the video).
 const Color _onGlass = Color(0xFFFFFFFF);
 
-/// On-glass dim — `rgba(255,255,255,0.72)` (chat name prefix / 已參加 chip text).
-const Color _onGlassDim = Color(0xB8FFFFFF); // 0xB8 ≈ 0.72 alpha
-
 /// Translucent dark chat / activity bubble fill `rgba(0,0,0,0.42)` (LBChatLine /
 /// LBActivityLine `.join` base — updated unified ACT_BUBBLE, parity iOS/Android).
 const Color _chatBubbleFill = Color(0x6B000000); // 0x6B ≈ 0.42 alpha
@@ -123,8 +123,9 @@ const Color _chatNicknamePink = Color(0xFFFBB0B7);
 const Color _eventJoinedChipFill = Color(0x33FFFFFF); // 0x33 ≈ 0.2 alpha
 
 /// Event-join 已參加 chip text / check-icon `rgba(255,255,255,0.82)` (restyle raised
-/// from the shared `_onGlassDim`'s 0.72 — a standalone shade so `_onGlassDim`'s other
-/// callers (`_ChatLine` nickname prefix / `_HostChatLine` reply quote) stay untouched).
+/// from the former shared `_onGlassDim`'s 0.72 — a standalone shade; `_onGlassDim` itself was
+/// removed by rb-flutter-chat-ai-tag-reply-line once its last caller, the `_HostChatLine`
+/// reply quote box, was replaced by the design D11 grey quote line).
 const Color _eventJoinedTextColor = Color(0xD1FFFFFF); // 0xD1 ≈ 0.82 alpha
 
 /// `.join` activity icon-SLOT fill `rgba(255,255,255,0.16)` (lowest-key, updated
@@ -262,6 +263,15 @@ class ChatFeedView extends StatelessWidget {
   /// 「`LBFeedItem` 本身不帶主播名欄位」——`eventJoin` items 現在可以）。
   final String hostName;
 
+  /// 留言檢舉與封鎖的長按判定（rb-flutter-comment-moderation，`DefaultModeration.canOpenActions`）：
+  /// 只有判定為 true 的**一般觀眾留言氣泡**才掛長按手勢；主播 / AI / 引用回覆 / 活動 / 系統列與缺 `commentId`
+  /// 的列一律不掛。`canLongPress` / [onLongPress] 任一缺席（預設）→ 氣泡與改動前是同一個渲染樹（零新增節點、
+  /// 零新增語意）。
+  final bool Function(LBFeedItem item)? canLongPress;
+
+  /// 長按觀眾留言氣泡（> 450ms）→ 開檢舉 / 封鎖選單（`DefaultModeration.openActions`）。
+  final void Function(LBFeedItem item)? onLongPress;
+
   const ChatFeedView({
     super.key,
     required this.theme,
@@ -271,6 +281,8 @@ class ChatFeedView extends StatelessWidget {
     this.onJoin,
     this.onJoinWithKeyword,
     this.pinned,
+    this.canLongPress,
+    this.onLongPress,
   });
 
   @override
@@ -293,7 +305,9 @@ class ChatFeedView extends StatelessWidget {
             onJoin: onJoin,
             onJoinWithKeyword: onJoinWithKeyword,
             pinned: pinned,
-            hostName: hostName),
+            hostName: hostName,
+            canLongPress: canLongPress,
+            onLongPress: onLongPress),
       );
     }
     // Bottom-anchored stream: a leading-aligned column pushed to the bottom so the
@@ -313,8 +327,8 @@ class ChatFeedView extends StatelessWidget {
             for (final (index, item) in feed.indexed)
               Padding(
                 padding: const EdgeInsets.only(top: _rowGap),
-                child: _chatFeedRow(
-                    theme, item, onJoin, index, hostName, onJoinWithKeyword),
+                child: _chatFeedRow(theme, item, onJoin, index, hostName, onJoinWithKeyword,
+                    moderationLongPressAction(item, canLongPress, onLongPress)),
               ),
           ],
         ),
@@ -536,10 +550,11 @@ class _ActivityToastViewState extends State<ActivityToastView> {
 Widget _chatFeedRow(ReferenceUITheme theme, LBFeedItem item, void Function(int eid)? onJoin,
     [int index = 0,
     String hostName = '',
-    void Function(int eid, String keyword)? onJoinWithKeyword]) {
+    void Function(int eid, String keyword)? onJoinWithKeyword,
+    VoidCallback? onBubbleLongPress]) {
   switch (item.kind) {
     case LBFeedKind.chat:
-      // chat-message-taxonomy ⑤ — 有角色 metadata → 角色版型（主播標/引用框/AI 標）；皆無 → 既有
+      // chat-message-taxonomy ⑤ — 有角色 metadata → 角色版型（主播標/引用列/AI 標）；皆無 → 既有
       // 觀眾留言（byte-identical）。
       final hasRole = item.isHost ||
           item.isAI ||
@@ -559,7 +574,11 @@ Widget _chatFeedRow(ReferenceUITheme theme, LBFeedItem item, void Function(int e
       }
       return KeyedSubtree(
         key: LbTestKeys.chatLine(index),
-        child: _ChatLine(theme: theme, userName: item.userName ?? '', text: item.text),
+        child: _ChatLine(
+            theme: theme,
+            userName: item.userName ?? '',
+            text: item.text,
+            onLongPress: onBubbleLongPress),
       );
     case LBFeedKind.eventJoin:
       // rb-flutter-event-join-streamer-name — the header badge SHALL prefer this
@@ -650,13 +669,18 @@ class _ScrollableChatFeed extends StatefulWidget {
   /// 主播名（rb-flutter-loading-announce-restyle）— forwarded straight through to
   /// `_chatFeedRow` for `.eventJoin` rows' restyled header. See `ChatFeedView.hostName`.
   final String hostName;
+  /// 留言檢舉與封鎖長按（rb-flutter-comment-moderation）— forwarded from `ChatFeedView`.
+  final bool Function(LBFeedItem item)? canLongPress;
+  final void Function(LBFeedItem item)? onLongPress;
   const _ScrollableChatFeed(
       {required this.theme,
       required this.items,
       required this.hostName,
       this.onJoin,
       this.onJoinWithKeyword,
-      this.pinned});
+      this.pinned,
+      this.canLongPress,
+      this.onLongPress});
 
   @override
   State<_ScrollableChatFeed> createState() => _ScrollableChatFeedState();
@@ -762,7 +786,9 @@ class _ScrollableChatFeedState extends State<_ScrollableChatFeed> {
                       Padding(
                         padding: const EdgeInsets.only(top: _rowGap),
                         child: _chatFeedRow(widget.theme, item, widget.onJoin,
-                            index, widget.hostName, widget.onJoinWithKeyword),
+                            index, widget.hostName, widget.onJoinWithKeyword,
+                            moderationLongPressAction(
+                                item, widget.canLongPress, widget.onLongPress)),
                       ),
                   ],
                 ),
@@ -831,10 +857,15 @@ class _ChatLine extends StatelessWidget {
   final String userName;
   final String text;
 
+  /// 長按氣泡（留言檢舉與封鎖，rb-flutter-comment-moderation）。`null`（預設）→ 氣泡就是原本的
+  /// `Container`（零新增節點）；非 null → 以 [ModerationLongPress] 包住**氣泡本身**（不改任何像素）。
+  final VoidCallback? onLongPress;
+
   const _ChatLine({
     required this.theme,
     required this.userName,
     required this.text,
+    this.onLongPress,
   });
 
   @override
@@ -874,7 +905,7 @@ class _ChatLine extends StatelessWidget {
         // `maxLines` / `overflow`, replacing the prior 2-line + ellipsis cap). ACT_BUBBLE:
         // radius 12, black 0.42, padding h11/v5.
         Flexible(
-          child: Container(
+          child: _withLongPress(Container(
             decoration: BoxDecoration(
               color: _chatBubbleFill,
               borderRadius: BorderRadius.circular(_bubbleRadius),
@@ -924,11 +955,16 @@ class _ChatLine extends StatelessWidget {
                     text,
                     style: baseStyle,
                   ),
-          ),
+          )),
         ),
       ],
     );
   }
+
+  /// 留言檢舉與封鎖：[onLongPress] 非 null 時以長按手勢包住氣泡本身（命中範圍僅限氣泡），null → 原樣回傳。
+  Widget _withLongPress(Widget bubble) => onLongPress == null
+      ? bubble
+      : ModerationLongPress(onLongPress: onLongPress!, child: bubble);
 
   /// Name-colored avatar (24dp round — shared rail with activity slots) —
   /// deterministic from the nickname (or `text` when none). Dark glyph (`#3a2e25`)
@@ -963,9 +999,17 @@ class _ChatLine extends StatelessWidget {
 // 取代先前 `Color.alphaBlend(theme.accent, ...)` 的 accent 暈染 — 主播 / AI 的角色差異化改**只靠 bubble
 // 內容本身**，不再靠氣泡染色）。header：`isHost` 時渲染**一個** accent 色底名牌（重用 `_roleTag(solid:
 // true)`，內容 = 暱稱本身，取代先前並列的純文字暱稱 +「主播」固定文案標）；非 host 時暱稱維持純文字但改
-// 固定粉色 `#FBB0B7`；`isAI` 時額外掛「AI」外框標（不變）；header 尾端無條件加全形冒號「：」（R30 新增，
-// 先前只有一般觀眾留言 `_ChatLine` 有）。回覆引用框只顯引用文字（後端無引用者名稱）+ 訊息本文。Flutter 用
-// Material Icons。
+// 固定粉色 `#FBB0B7`；`isAI` 時額外掛「AI」標；header 尾端無條件加全形冒號「：」（R30 新增，
+// 先前只有一般觀眾留言 `_ChatLine` 有）。Flutter 用 Material Icons。
+//
+// rb-flutter-chat-ai-tag-reply-line（design D11，2026-12-07，照網頁前台工單 202611192564）：
+//   - 「AI」標由透明 accent 外框改為實心 `rgba(60,60,60,0.72)` 底、白字、字重 500、不換行（`_aiTag`），
+//     仍接在名牌 / 暱稱之後；名牌 ↔ AI 標間距 5 → 4（design `gap: 4`）。
+//   - 引用列（主播回覆 / AI 回覆 / 歡迎訊息）由名稱**下方**的「左 accent 直條 + 暗底」引用框改為名稱
+//     **上方**一行 `#A0A0A0` 小字：回覆圖示（`ReplyGlyph`，9）+ view-model 給的 `replyText`（原樣顯示），
+//     字級 10、單行省略、下方間距 3，無框、無分隔線（`_replyLine`）。
+//   - 歡迎訊息版型（主播回覆、無 AI 標）由 view-model 決定（`chat-greeting-ai-reply-flutter-template`），
+//     本層只依 `isHost` / `replyText` / `isAI` 渲染。
 
 class _HostChatLine extends StatelessWidget {
   final ReferenceUITheme theme;
@@ -1016,14 +1060,18 @@ class _HostChatLine extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
+                // 引用列（主播回覆 / AI 回覆 / 歡迎訊息，rb-flutter-chat-ai-tag-reply-line，
+                // design D11）：名稱**上方**一行灰色小字，取代先前名稱下方的引用框。
+                if (hasReply) _replyLine(replyText!),
                 // header（R30）：isHost → 一個 accent 色底名牌（重用 _roleTag(solid:
                 // true)，內容 = 暱稱本身，取代先前並列的純文字暱稱 +「主播」固定文案標）；
                 // 非 host（僅 isAI 或僅 replyText 觸發角色版型的邊界情況）→ 暱稱維持純文字
                 // 但改固定粉色 _chatNicknamePink（現與 _ChatLine 觀眾留言暱稱共用同一顆
                 // 色票，rb-flutter-chat-audience-bubble-pink-nickname-full-lines）；isAI
-                // 額外掛「AI」外框標（不變）；尾端無條件冒號「：」，緊接在名牌/暱稱 + AI
-                // 標之後、無多餘間距——
-                // SizedBox(5) 只在 AI 標會被組裝時才插入，避免名牌/暱稱與冒號之間留白。
+                // 額外掛實心灰底「AI」標（_aiTag，design D11）；尾端無條件冒號「：」，緊接在
+                // 名牌/暱稱 + AI 標之後、無多餘間距——
+                // SizedBox(4)（design D11 `gap: 4`，原 5）只在 AI 標會被組裝時才插入，避免
+                // 名牌/暱稱與冒號之間留白。
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
@@ -1038,8 +1086,8 @@ class _HostChatLine extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                    if (hasName && isAI) const SizedBox(width: 5),
-                    if (isAI) _roleTag(theme, 'AI', solid: false),
+                    if (hasName && isAI) const SizedBox(width: _nameToAITagGap),
+                    if (isAI) _aiTag(theme),
                     if (hasName || isAI)
                       Text(
                         ReferenceUIStrings.text('chat_name_separator'),
@@ -1051,28 +1099,6 @@ class _HostChatLine extends StatelessWidget {
                       ),
                   ],
                 ),
-                // 引用框（主播回覆 / AI 回覆）：左側 accent 直條 + 暗底，只顯引用文字。
-                if (hasReply)
-                  Container(
-                    margin: const EdgeInsets.only(top: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0x4D000000), // black 0.30
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border(
-                        left: BorderSide(color: theme.accent, width: 3),
-                      ),
-                    ),
-                    padding: const EdgeInsets.fromLTRB(6, 3, 6, 3),
-                    child: Text(
-                      replyText!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: _onGlassDim,
-                        fontSize: 10.5 * theme.fontScale,
-                      ),
-                    ),
-                  ),
                 // 訊息本文（backend-prebuilt，NOT split）。
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
@@ -1097,6 +1123,37 @@ class _HostChatLine extends StatelessWidget {
     );
   }
 
+  /// 引用列（design D11 `LBChatLine` `reply`）：回覆圖示（9）+ 4 間距 + 引用文字（10，w400，
+  /// 行高 1.35），皆 `#A0A0A0`；單行尾端省略；下方間距 3（design `marginBottom: 3`）。無底框、
+  /// 無分隔線。`text` 為 view-model 已組好的 `replyText`，原樣顯示。
+  Widget _replyLine(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          ReplyGlyph(color: _chatReplyLineColor, size: 9 * theme.fontScale),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: _chatReplyLineColor,
+                fontSize: 10 * theme.fontScale,
+                fontWeight: FontWeight.w400,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// 24px accent 圖示軌（主播 crown / AI sparkles），取代觀眾的名字色頭像。
   /// rb-flutter-feed-avatar-icon-hide (R20): kept intact for a future revert but NOT
   /// assembled into [build]'s `Row` — see `_showFeedAvatarSlot`.
@@ -1115,7 +1172,41 @@ class _HostChatLine extends StatelessWidget {
   }
 }
 
-/// 角色標：`主播`（accent 實心 + 白字）/ `AI`（accent 外框 + accent 字）。Parity iOS `roleTag` / RN.
+/// 名牌 ↔「AI」標的水平間距（design D11 `moments.jsx` `gap: 4`，原 5）。
+const double _nameToAITagGap = 4;
+
+/// 「AI」標底色（design D11 `rgba(60,60,60,0.72)`；0.72 × 255 ≈ 0xB8）。
+const Color _chatAITagFill = Color(0xB83C3C3C);
+
+/// 引用列文字 / 圖示色（design D11 `#A0A0A0`）。
+const Color _chatReplyLineColor = Color(0xFFA0A0A0);
+
+/// 「AI」標（rb-flutter-chat-ai-tag-reply-line，design D11）：實心 `_chatAITagFill` 底、白字、字重
+/// 500、不換行；外框幾何（左右 5 / 上下 1 / 圓角 4 / 字級 9）沿用 `_roleTag` 名牌。文字固定英文「AI」
+/// 不翻譯。取代先前的透明底 + accent 外框（`_roleTag(solid: false)`）。
+Widget _aiTag(ReferenceUITheme theme) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+    decoration: BoxDecoration(
+      color: _chatAITagFill,
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Text(
+      'AI',
+      maxLines: 1,
+      softWrap: false,
+      style: TextStyle(
+        color: _onGlass,
+        fontSize: 9 * theme.fontScale,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+  );
+}
+
+/// 角色標：`主播`（accent 實心 + 白字）/ 外框（accent 外框 + accent 字）。Parity iOS `roleTag` / RN.
+/// rb-flutter-chat-ai-tag-reply-line 起 AI 標改走獨立的 `_aiTag`，`solid: false` 分支已無呼叫點，
+/// 保留以維持 helper 簽名不變。
 Widget _roleTag(ReferenceUITheme theme, String label, {required bool solid}) {
   return Container(
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),

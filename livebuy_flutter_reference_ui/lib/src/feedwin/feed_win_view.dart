@@ -502,7 +502,9 @@ class _FeedWinOverlayViewState extends State<FeedWinOverlayView> {
     // three listenables already wired for their own live-updating concerns), not only settle on
     // the next unrelated notify / a full template swap.
     final mergeable = <Listenable>[
-      if (t != null) ...[t.feed, t.winClaim, t.activeEvent, t.subtitle],
+      // 留言檢舉與封鎖（rb-flutter-comment-moderation）：config 刷新讓長按入口啟用 / 停用時需要重繪
+      // （`canOpenActions` 由 `moderation` 現讀）。
+      if (t != null) ...[t.feed, t.winClaim, t.activeEvent, t.subtitle, t.moderation],
     ];
 
     Widget content = _buildContent(context);
@@ -648,6 +650,10 @@ class _FeedWinOverlayViewState extends State<FeedWinOverlayView> {
                     onJoinWithKeyword: _handleJoin,
                     // chat-message-taxonomy ⑤ — 置頂留言橫幅（無釘選 → null → 不出像素）。
                     pinned: m.pinned,
+                    // 留言檢舉與封鎖（rb-flutter-comment-moderation）：只有「啟用且為一般觀眾留言」的氣泡可長按
+                    // （`canOpenActions`）；沒有 template → 兩者皆 null，氣泡與改動前相同。
+                    canLongPress: widget.template?.moderation.canOpenActions,
+                    onLongPress: widget.template?.moderation.openActions,
                   ),
                 ],
               ),

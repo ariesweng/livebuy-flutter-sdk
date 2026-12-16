@@ -201,6 +201,13 @@ class LiveBottomBarView extends StatelessWidget {
   /// `null` → inert (demo / snapshot).
   final VoidCallback? onMore;
 
+  /// 留言檢舉與封鎖啟用時（`template.moderation.showsMoreButton`，design D12 `LBLiveBottomBar.showMore`，
+  /// rb-flutter-comment-moderation）：**正常直播變體**的 TRAILING 槽以「⋯」（`LbTestKeys.liveMore`，tap →
+  /// [onMore]）**取代分享鈕的位置**，按鈕總數不變；分享改收進「更多」選單。回放（`isFinishedLiveReplay`，
+  /// LEADING 已是「⋯」、TRAILING 為 CC）、upcoming、bag-only 變體不受影響。預設 `false` → 與此欄位存在前
+  /// 逐像素相同（既有 golden byte-identical）。
+  final bool showsMore;
+
   /// Total rendered height of this bar (`rb-flutter-caption-overlay-bottom-bar-clearance-fix`):
   /// `_barTopPadding + _iconSize + _barBottomPadding` = `8 + 36 + 16` = `60`. Exposed as a single
   /// source of truth for other family-1 surfaces (currently `player_shell_view.dart`'s VOD/replay
@@ -229,6 +236,7 @@ class LiveBottomBarView extends StatelessWidget {
     this.onLike,
     this.onToggleCC,
     this.onMore,
+    this.showsMore = false,
   });
 
   @override
@@ -325,7 +333,16 @@ class LiveBottomBarView extends StatelessWidget {
             switch (liveBottomBarTrailingActionKind(
                 bagOnly: bagOnly,
                 isUpcoming: isUpcoming,
-                isFinishedLiveReplay: isFinishedLiveReplay)) {
+                isFinishedLiveReplay: isFinishedLiveReplay,
+                showsMore: showsMore)) {
+              // 留言檢舉與封鎖啟用（rb-flutter-comment-moderation，design `showMore`）：「⋯」取代分享鈕
+              // 的位置（分享收進更多選單）。
+              LiveBottomBarTrailingActionKind.more => _IconButton(
+                  key: LbTestKeys.liveMore,
+                  tint: Colors.white,
+                  onTap: onMore,
+                  child: MoreGlyph(color: Colors.white, size: _iconGlyphSize),
+                ),
               LiveBottomBarTrailingActionKind.share => _IconButton(
                   key: LbTestKeys.liveShare,
                   tint: Colors.white,
@@ -398,19 +415,24 @@ LiveBottomBarLeadingSlotKind liveBottomBarLeadingSlotKind({
 
 /// Which affordance the TRAILING slot (share's position) draws. Pure (unit-testable, no
 /// rendering) — mirrors the two decisions above.
-enum LiveBottomBarTrailingActionKind { share, cc }
+enum LiveBottomBarTrailingActionKind { share, cc, more }
 
 /// Resolve the trailing slot's variant: `isFinishedLiveReplay` (and not `bagOnly`/`isUpcoming` —
 /// those two variants keep their own unrelated trailing affordance, `share`, unaffected by this
-/// swap) → `cc`; every other combination → `share` (unchanged). Pure.
+/// swap) → `cc`; otherwise the normal LIVE variant (not `bagOnly` / `isUpcoming`) with [showsMore]
+/// (留言檢舉與封鎖啟用，rb-flutter-comment-moderation) → `more`; every other combination → `share`
+/// (unchanged). Precedence: finished-replay `cc` > `more` > `share`. [showsMore] defaults to `false`
+/// so existing callers keep their previous result. Pure.
 LiveBottomBarTrailingActionKind liveBottomBarTrailingActionKind({
   required bool bagOnly,
   required bool isUpcoming,
   required bool isFinishedLiveReplay,
-}) =>
-    (!bagOnly && !isUpcoming && isFinishedLiveReplay)
-        ? LiveBottomBarTrailingActionKind.cc
-        : LiveBottomBarTrailingActionKind.share;
+  bool showsMore = false,
+}) {
+  if (bagOnly || isUpcoming) return LiveBottomBarTrailingActionKind.share;
+  if (isFinishedLiveReplay) return LiveBottomBarTrailingActionKind.cc;
+  return showsMore ? LiveBottomBarTrailingActionKind.more : LiveBottomBarTrailingActionKind.share;
+}
 
 // MARK: - Like-tap burst plan (rb-flutter-live-like-burst-restyle, design R37 `likeAnimation` /
 // `doAnimation`)
