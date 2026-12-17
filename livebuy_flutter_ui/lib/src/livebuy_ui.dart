@@ -99,6 +99,9 @@ class LivebuyUI {
     // to null before a pending query resolves, which must not resurrect a
     // write into an already-torn-down attachment.
     LivebuyPlayerController.onInstantiate = (controller) {
+      // comment-moderation-entry-trigger-flutter-template — 新原生 Player = 新 moderation session
+      // （template 是 process 生命週期單例；同步呼叫，早於該播放器的第一個 `playing` 通知）。
+      if (identical(_attachment, attachment)) attachment.template.beginPlayerSession();
       controller.isMuted().then((muted) {
         if (identical(_attachment, attachment)) {
           attachment.template.handleMuted(muted);

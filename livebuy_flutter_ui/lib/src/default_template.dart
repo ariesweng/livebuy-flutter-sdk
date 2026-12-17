@@ -932,14 +932,14 @@ class DefaultPlayerTemplate {
       isOwnAuthor: isOwnAuthor,
       ownAuthorProbe: ownAuthorProbe,
       termsModeProvider: moderationTermsModeProvider,
-      hasChatProvider: () => this.feed.history.any((it) => it.kind == LBFeedKind.chat),
     );
-    // comment-moderation-adjustments-flutter-template：feed 變動（直播 push、回放揭露、還原快照、
-    // 清除、移除皆經 notifyListeners）→ 判定是否提前彈條款。
-    this.feed.addListener(moderation.evaluateEntryPrompt);
     // #3 — surface backend layout keys this template version doesn't recognise.
     DefaultLayoutKeys.logUnknown('player', sdkConfig.layout?.player);
   }
+
+  /// 新播放器開啟（`LivebuyUI.install()` 經 `LivebuyPlayerController.onInstantiate` 呼叫）：重置
+  /// moderation 的 session 狀態（拒絕旗標、已進入主播放、對話框），就地換片不會呼叫。
+  void beginPlayerSession() => moderation.beginPlayerSession();
 
   /// SDK_CONFIG_REFRESHED（背景刷新 / `refreshConfig()` 成功）— 以 `params['current']` 更新 moderation
   /// config，使入口旗標（⋯ 鈕、長按）在商家設定改變後即時生效（iOS / Android 每次讀取當下 config，Flutter
@@ -1587,6 +1587,8 @@ class DefaultPlayerTemplate {
     // upcoming-intro-template — cache the canonical state so handleUpcoming (the host
     // calls it on channel load, right after this state callback) can derive `upcoming`.
     _lastState = state;
+    // comment-moderation-entry-trigger-flutter-template：進入主播放（`playing`）即判定提前條款。
+    moderation.handlePlayerState(state);
     errorState.handleStateChange(state);
     startScreen.handleStateChange(state, hasStart: _hasStart);
     _syncProductOverlayIntroGate();

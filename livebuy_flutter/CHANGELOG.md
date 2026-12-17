@@ -6,7 +6,39 @@ Format conforms to [pub.dev CHANGELOG guidelines](https://dart.dev/tools/pub/pac
 
 ## [Unreleased]
 
-（目前無待發項目——`2.21.0` 已於下方發布。）
+（目前無待發項目——`2.22.0` 已於下方發布。）
+
+## 2.22.0 - 2026-12-17
+
+> **三套件版號 lockstep minor，含 ⚠️ BREAKING（Dart 源碼層，只影響自行建構 `DefaultModeration` 的 host，見下）。** 條款同意改為「進入主播放時」跳出。
+> 原生依賴不變（Android `tv.livebuy:livebuy:4.36.0`、iOS podspec `~> 4.36`、`Package.swift` `from: "4.36.0"`）；`livebuy_flutter` core 與 `livebuy_flutter_reference_ui` 的 lib 本輪無變動
+> （reference-ui 只有測試變更），仍依慣例三套件同版。**host 須三套件一起升到 `2.22.0`。**
+> 只移除一個建構參數、不改其他簽章，所以判定 minor（比照 `2.10.0`、`2.11.0`、`2.20.0`、`2.21.0`）。
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`／`flutter analyze`）。**未經模擬器或真機實測**；未驗證 template 掛載時序與 `playing` 通知的實際順序，以及就地換片後原生是否一定再送 `playing`。
+
+### ⚠️ BREAKING
+
+- **`livebuy_flutter_ui` 的 `DefaultModeration` 移除公開建構參數 `hasChatProvider`**（`comment-moderation-entry-trigger-flutter-template`，Dart 源碼層）：
+  host 若自行建構 `DefaultModeration` 並傳 `hasChatProvider:`，需移除該參數。repo 內只有 `default_template.dart` 傳過它；只用 `LivebuyPlayer`／`LivebuyWidget` drop-in 容器的 host 不受影響。
+  另 `shouldPromptTerms`（`@visibleForTesting`）的 `hasChat` 參數改名 `enteredMainPlayback`。
+
+### ⚠️ 升級後行為差異
+
+- **條款同意改為「進入主播放時」跳出**（`livebuy_flutter_ui`／`livebuy_flutter_reference_ui`）：商家啟用留言檢舉與封鎖、使用者尚未同意、`moderationTermsMode` 為 `sdkManaged`、
+  且本次播放 session 未明確拒絕時，**播放狀態第一次進入 `playing`（每一次 `playing` 通知都判定）就會彈出條款同意**，取代 2.21.0 的「第一次看到聊天室留言」；不再依賴聊天列。
+  片頭（`startScreenPlaying`）與直播預告倒數（`awaitingLive`）不跳。同意／拒絕語意不變：**拒絕後每次開新播放器會再問**，同一播放器內換片不重問；已同意不再問；
+  保險攔截與 `hostManaged` 行為不變；與非同步同意紀錄載入並存（載入期間不提前提示，載入完成後補判定）。
+  host 若已取得使用者同意、不想被問，仍需每次 `configure` 帶 `moderationTermsMode: LBModerationTermsMode.hostManaged` 並自負合規責任。
+- **限制**：沒傳 `controller` 的 headless `LivebuyPlayerCore` 不會觸發 `beginPlayerSession`，拒絕旗標不會重置（drop-in 容器總是傳 controller，不受影響）。
+
+### Added（`livebuy_flutter_ui`）
+
+- `DefaultModeration.beginPlayerSession()`、`DefaultPlayerTemplate.beginPlayerSession()`：由 `LivebuyPlayerController.onInstantiate` 在每個新原生播放器開啟時呼叫，
+  使 process 生命週期單例 template 的拒絕旗標以「一次播放器開啟」為界。
+
+### Changed（`livebuy_flutter_reference_ui`）
+
+- 只有測試變更（`rb-flutter-moderation-entry-trigger-tests`：提前條款測試改為真正鎖住「進入 playing 才彈」），lib 與 golden 無變動。
 
 ## 2.21.0 - 2026-12-17
 

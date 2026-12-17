@@ -53,7 +53,7 @@ class LBModerationTarget {
   int get hashCode => Object.hash(commentId, author, name, text);
 }
 
-/// 條款同意通過後要接續的動作。[enterChat] 是提前條款（第一次看到聊天室留言時彈出，`termsConsent` 的
+/// 條款同意通過後要接續的動作。[enterChat] 是提前條款（進入主播放時彈出——語意為「進場」，名稱沿用舊稱；`termsConsent` 的
 /// `target` 為 null）：沒有待續動作，同意後直接回 idle、留在聊天室。
 enum LBModerationPendingAction { report, block, enterChat }
 
@@ -312,7 +312,7 @@ enum LBModerationEventType {
   acceptTerms,
   declineTerms,
 
-  /// 第一次看到聊天室留言：提前彈條款（是否該彈由 [shouldPromptTerms] 決定）。
+  /// 進入主播放：提前彈條款（是否該彈由 [shouldPromptTerms] 決定）。
   promptTermsOnEnter,
   beginReport,
   finish,
@@ -429,21 +429,37 @@ LBModerationState resumeAfterTerms(LBModerationStateTermsConsent state) {
 bool effectiveTermsAccepted(LBModerationTermsMode mode, bool stored) =>
     mode == LBModerationTermsMode.hostManaged || stored;
 
-/// PURE：是否該在「第一次看到聊天室留言」時提前彈條款。只有 idle（不打斷其他 sheet / 對話框）、商家啟用、
-/// 尚未（有效）同意、本 session 未拒絕過、feed 已有聊天列時為 true。
+/// PURE：是否該在「進入主播放」時提前彈條款。只有 idle（不打斷其他 sheet / 對話框）、商家啟用、
+/// 尚未（有效）同意、本 session 未拒絕過、已進入主播放（標準化狀態 `playing`）時為 true。
 @visibleForTesting
 bool shouldPromptTerms({
   required bool enabled,
   required bool termsAccepted,
   required bool declinedThisSession,
-  required bool hasChat,
+  required bool enteredMainPlayback,
   required LBModerationState state,
 }) =>
     state is LBModerationStateIdle &&
     enabled &&
     !termsAccepted &&
     !declinedThisSession &&
-    hasChat;
+    enteredMainPlayback;
+
+/// PURE：由標準化播放狀態推導「是否已進入主播放」。`playing` 為真；`loading`／`startScreenPlaying`（片頭）／
+/// `awaitingLive`（直播預告倒數）為假；其他（`buffering`／`paused`／`ended`／`error` 等）維持原值。
+@visibleForTesting
+bool nextEnteredMainPlayback({required bool current, required String canonicalState}) {
+  switch (canonicalState) {
+    case 'playing':
+      return true;
+    case 'loading':
+    case 'startScreenPlaying':
+    case 'awaitingLive':
+      return false;
+    default:
+      return current;
+  }
+}
 
 /// PURE：這次狀態轉移是不是使用者對條款的「拒絕」——只有明確按「暫不同意」（`declineTerms`，含檢舉 / 封鎖
 /// 流程中的暫不同意）才算。同意、`cancel()` 關閉、換片 `reset()` 蓋掉都不算。
@@ -695,9 +711,6 @@ class DefaultModeration extends ChangeNotifier {
   /// `LivebuySDK.moderationTermsMode`。
   final LBModerationTermsMode Function() _termsModeProvider;
 
-  /// feed 目前是否已有聊天列（由 template 接線；活動列不算）。預設永遠 false（不提前提示）。
-  final bool Function() _hasChatProvider;
-
   /// comment-moderation-own-comment-flutter-template — 同步判斷「作者鍵是不是自己的」（預設讀 [_ownAuthors]
   /// 的探測快取；未命中 → false）與其快取。只注入 `isOwnAuthor` 而不注入 `ownAuthorProbe` 時不做任何探測。
   late final bool Function(String? author) _isOwnAuthor;
@@ -713,7 +726,11 @@ class DefaultModeration extends ChangeNotifier {
   /// 提前條款要等讀完才判定，避免已同意的使用者在原生值回來前看到一閃而過的條款。
   bool _termsLoaded = false;
 
-  /// session = 本實例的生命週期（隨 template 建立 / 釋放；換片不重置）。使用者在本 session 內明確按過
+  /// 播放器是否已進入主播放（由 template 經 [handlePlayerState] 餵入標準化播放狀態推導；換片 [reset] 清除）。
+  /// 提前條款只能在已進入主播放後跳出；與 [_termsLoaded] 兩者皆滿足才提示。
+  bool _enteredMainPlayback = false;
+
+  /// session = 一次播放器開啟（[beginPlayerSession] 重置；就地換片不重置）。使用者在本 session 內明確按過
   /// 「暫不同意」→ 不再提前詢問；不持久化。
   bool _declinedTermsThisSession = false;
 
@@ -735,7 +752,6 @@ class DefaultModeration extends ChangeNotifier {
     bool Function(String? author)? isOwnAuthor,
     OwnAuthorProbe? ownAuthorProbe,
     LBModerationTermsMode Function()? termsModeProvider,
-    bool Function()? hasChatProvider,
   })  : _service = service ?? const DefaultModerationService(),
         _termsStore = termsStore ?? NativeModerationTermsStore(),
         _configProvider = configProvider ?? (() => null),
@@ -743,7 +759,6 @@ class DefaultModeration extends ChangeNotifier {
         _shopIdProvider = shopIdProvider ?? (() => ''),
         _removeFromFeed = removeFromFeed ?? ((_, __) {}),
         _termsModeProvider = termsModeProvider ?? (() => LivebuySDK.moderationTermsMode),
-        _hasChatProvider = hasChatProvider ?? (() => false),
         _probesOwnAuthors = isOwnAuthor == null || ownAuthorProbe != null {
     _ownAuthors = OwnAuthorCache(ownAuthorProbe ?? LivebuySDK.isOwnAuthorKey, _onOwnAuthorChanged);
     _isOwnAuthor = isOwnAuthor ?? _ownAuthors.isOwn;
@@ -847,8 +862,26 @@ class DefaultModeration extends ChangeNotifier {
     _apply(LBModerationEvent(LBModerationEventType.openActions, target: target));
   }
 
-  /// 第一次看到聊天室留言時由 template 呼叫（feed 變動、回到 idle 都會再判定）：商家啟用、尚未同意、
-  /// `sdkManaged`、本 session 未拒絕過時，進 `termsConsent(null, enterChat)`。非 idle 時不打斷。
+  /// 本 session 是否已明確拒絕過提前條款。
+  @visibleForTesting
+  bool get declinedTermsThisSession => _declinedTermsThisSession;
+
+  /// 已進入主播放（最近一次推導）。
+  @visibleForTesting
+  bool get hasEnteredMainPlayback => _enteredMainPlayback;
+
+  /// template 收到標準化播放狀態通知時呼叫：更新「是否已進入主播放」，並在 `playing` 通知的**每一次**判定
+  /// 提前條款（`paused`／`buffering`／`ended`／`error` 只維持旗標、不判定）。
+  @internal
+  void handlePlayerState(String canonicalState) {
+    if (_disposed) return;
+    _enteredMainPlayback =
+        nextEnteredMainPlayback(current: _enteredMainPlayback, canonicalState: canonicalState);
+    if (canonicalState == 'playing') evaluateEntryPrompt();
+  }
+
+  /// 進入主播放時由 [handlePlayerState] 呼叫（回到 idle、同意紀錄讀完也會再判定）：商家啟用、尚未同意、
+  /// `sdkManaged`、本 session 未拒絕過、已進入主播放時，進 `termsConsent(null, enterChat)`。非 idle 時不打斷。
   @internal
   void evaluateEntryPrompt() {
     if (_disposed || !_termsLoaded || _state is! LBModerationStateIdle) return;
@@ -857,7 +890,7 @@ class DefaultModeration extends ChangeNotifier {
       enabled: isModerationEnabled,
       termsAccepted: false,
       declinedThisSession: false,
-      hasChat: _hasChatProvider(),
+      enteredMainPlayback: _enteredMainPlayback,
       state: _state,
     );
     if (prompt) _apply(const LBModerationEvent(LBModerationEventType.promptTermsOnEnter));
@@ -1012,13 +1045,26 @@ class DefaultModeration extends ChangeNotifier {
   }
 
   /// 換片 / 釋放：回到 idle（目標留言屬於上一支影片）。封鎖作者集合是使用者層級，**保留**。
+  /// 同時清除「已進入主播放」旗標（新影片進入 `playing` 才再判定提前條款）。
   /// 已經 idle 且沒有 outcome → 不通知；否則通知**一次**。
   @internal
   void reset() {
+    _enteredMainPlayback = false;
     if (_state is LBModerationStateIdle && _lastOutcome == null) return;
     _state = _idle;
     _lastOutcome = null;
     notifyListeners();
+  }
+
+  /// 新播放器開啟（`LivebuyPlayerController.onInstantiate`，每個新原生 Player 一次，就地換片不會觸發）：
+  /// 開始新的 session——完整 [reset]（含清「已進入主播放」旗標）再清「本 session 已拒絕」旗標，
+  /// 讓這個播放器第一次進入 `playing` 時依條件再問。template 為 process 生命週期單例，session 不能再以
+  /// 實例為界。已同意（裝置紀錄或 `hostManaged`）不受影響。已檢舉／已封鎖集合是使用者層級，保留。
+  @internal
+  void beginPlayerSession() {
+    if (_disposed) return;
+    _declinedTermsThisSession = false;
+    reset();
   }
 
   // MARK: Private
@@ -1027,7 +1073,7 @@ class DefaultModeration extends ChangeNotifier {
     final next = reduceModeration(_state, event, termsAccepted: _effectiveTermsAccepted);
     if (identical(next, _state)) return;
     if (isTermsRefusal(_state, event.type, next)) _declinedTermsThisSession = true;
-    // `cancel()` 關閉提前條款：只收起對話框，當次不重判（避免連彈），等下一次 feed 變動再判定。
+    // `cancel()` 關閉提前條款：只收起對話框，當次不重判（避免連彈），等下一次 `playing` 通知再判定。
     final prev = _state;
     final closedEntryPrompt = prev is LBModerationStateTermsConsent &&
         prev.pending == LBModerationPendingAction.enterChat &&
