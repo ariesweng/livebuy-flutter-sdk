@@ -53,6 +53,14 @@ class LivebuySDK {
   /// Default [LBVodEndBehavior.loop], matching native core.
   static LBVodEndBehavior _vodEndBehavior = LBVodEndBehavior.loop;
 
+  /// Dart-only backing store for [moderationTermsMode]
+  /// (`comment-moderation-terms-mode-flutter-core`). Deliberately NEVER sent
+  /// over the `tv.livebuy/sdk` method channel and never persisted: the released
+  /// native pin has no such `configure` parameter, and the terms dialog is shown
+  /// by the Dart view-model layer, not by native. Default
+  /// [LBModerationTermsMode.sdkManaged].
+  static LBModerationTermsMode _moderationTermsMode = LBModerationTermsMode.sdkManaged;
+
   /// Provider from the last [configure] (`sdk-access-token-flutter-core`);
   /// `null` in HMAC mode. Native asks for tokens through the reverse
   /// `requestAccessToken` call, served by [_onMethodCall].
@@ -92,6 +100,10 @@ class LivebuySDK {
     // the round-trip (same rationale as `_currentShopId`); the value is ALSO
     // forwarded to native below as `vodEndBehavior`.
     _vodEndBehavior = options.vodEndBehavior;
+    // comment-moderation-terms-mode-flutter-core: Dart-only, captured
+    // synchronously like the fields above and NEVER forwarded to native (see
+    // [moderationTermsMode] doc). Every configure overwrites it.
+    _moderationTermsMode = options.moderationTermsMode;
     // sdk-access-token-flutter-core: the provider must be reachable before the
     // native configure starts asking for its first token (the `/sdk/config`
     // fetch), so it is set and the reverse handler installed first. A later
@@ -150,6 +162,22 @@ class LivebuySDK {
   @visibleForTesting
   static void resetVodEndBehaviorForTesting() {
     _vodEndBehavior = LBVodEndBehavior.loop;
+  }
+
+  // MARK: - Moderation terms mode (comment-moderation-terms-mode-flutter-core)
+
+  /// The [LBConfigOptions.moderationTermsMode] last passed to [configure]. A
+  /// pure, synchronous Dart-side read (no method-channel round-trip); it is
+  /// set on every [configure] call, even if the native configure then throws,
+  /// and is [LBModerationTermsMode.sdkManaged] before [configure] has ever
+  /// been called. Not persisted and not forwarded to native.
+  static LBModerationTermsMode get moderationTermsMode => _moderationTermsMode;
+
+  /// Test-only. Resets [moderationTermsMode] to its
+  /// [LBModerationTermsMode.sdkManaged] default. Production code never calls this.
+  @visibleForTesting
+  static void resetModerationTermsModeForTesting() {
+    _moderationTermsMode = LBModerationTermsMode.sdkManaged;
   }
 
   // MARK: - Direct close button (player-direct-close-button, Dart-only)

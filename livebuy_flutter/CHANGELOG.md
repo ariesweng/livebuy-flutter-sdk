@@ -6,7 +6,43 @@ Format conforms to [pub.dev CHANGELOG guidelines](https://dart.dev/tools/pub/pac
 
 ## [Unreleased]
 
-（目前無待發項目——`2.20.0` 已於下方發布。）
+（目前無待發項目——`2.21.0` 已於下方發布。）
+
+## 2.21.0 - 2026-12-17
+
+> **三套件版號 lockstep minor，含 ⚠️ BREAKING（Dart 源碼層型別，只影響對特定型別做窮舉或直接讀取的 host，見下）。** 新增 host 可自行處理條款同意的設定 `moderationTermsMode`、
+> 條款同意提前、檢舉成功後立刻隱藏該則留言、長按留言選單入口文字改為「封鎖名單」。原生依賴不變（Android `tv.livebuy:livebuy:4.36.0`、iOS podspec `~> 4.36`、`Package.swift` `from: "4.36.0"`）：
+> 新設定只存在 Dart 層、不轉送原生，原生 `4.36.0` 已足夠。**host 須三套件一起升到 `2.21.0`。**
+> 公開 API 只新增、不移除、不改簽章，BREAKING 只涉型別形狀，所以判定 minor（比照 `2.10.0`、`2.11.0`、`2.20.0`）。
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`／`flutter analyze`、golden；只重錄 `moderation-chat-action` 一張 golden，經使用者同意）。**未經模擬器或真機實測。**
+
+### ⚠️ BREAKING
+
+- **`LBModerationPendingAction` 新增 `enterChat`，`LBModerationStateTermsConsent.target` 改為 `LBModerationTarget?`**（`livebuy_flutter_ui`，`comment-moderation-adjustments-flutter-template`，Dart 源碼層）：
+  `target` 只有 `enterChat`（提前條款）時為 `null`。host 若自行對這兩個型別做窮舉 `switch`，或直接讀取 `target` 當作非空，需要補 `enterChat` 分支並處理 `null`。
+  只經 `DefaultModeration` 動作方法、或只用 `LivebuyPlayer`／`LivebuyWidget` drop-in 容器的 host 不受影響（`livebuy_flutter_reference_ui` 只用 `LBModerationStateTermsConsent()` 型別比對）。
+
+### ⚠️ 升級後行為差異
+
+- **條款同意提前**（`livebuy_flutter_ui`／`livebuy_flutter_reference_ui`）：商家啟用留言檢舉與封鎖、使用者尚未同意、且 `moderationTermsMode` 為 `sdkManaged` 時，
+  **第一次看到聊天室留言就會彈出條款同意**（之前是第一次按檢舉／封鎖才彈）。只有使用者明確按「暫不同意」才算本 session 拒絕、不再彈；沒有聊天留言時不彈；裝置同意紀錄（非同步）尚未讀完前不提前提示。
+  **host 若已在註冊時取得使用者同意、不想再被 SDK 問一次，需在每次 `configure` 帶 `moderationTermsMode: LBModerationTermsMode.hostManaged`，並自負合規責任**；`hostManaged` 時完全不進條款流程、視為已同意。
+- 長按留言選單最末入口文字由「封鎖名單與聯絡我們」改為「**封鎖名單**」（五語系，與「更多」選單同值；聯絡信箱提示仍在封鎖名單畫面內）。檢舉成功後該則留言會立刻從畫面消失。
+
+### Added（`livebuy_flutter`）
+
+- **條款同意模式 `moderationTermsMode`**（`comment-moderation-terms-mode-flutter-core`）：新公開 enum `LBModerationTermsMode { sdkManaged, hostManaged }`、`LBConfigOptions.moderationTermsMode`
+  （預設 `sdkManaged`）、同步讀取 `LivebuySDK.moderationTermsMode`。只有恰為 `hostManaged` 才生效，其他值一律視為 `sdkManaged`。**每次 `configure` 都要帶**：重呼叫 `configure` 沒帶時會回到 `sdkManaged`。
+  值只存在 Dart 層、不轉送原生、不持久化（條款畫面由 Dart 層 view-model 與 reference-ui 顯示）。
+
+### Changed（`livebuy_flutter_ui`）
+
+- **檢舉成功後立刻從檢舉者畫面隱藏該則留言**：記錄已檢舉的留言 id，直播 push、回放重建、還原快照三處都過濾；只影響被檢舉的那一則（封鎖仍是清掉該作者全部留言）。
+- `DefaultPlayerTemplate` 新增選用建構參數 `moderationTermsModeProvider`；新增純函式 `shouldPromptTerms`、`effectiveTermsAccepted`、`isTermsRefusal`。
+
+### Changed（`livebuy_flutter_reference_ui`）
+
+- 長按留言選單最末入口文字改為「封鎖名單」（`rb-flutter-moderation-blocklist-label`，`moderation_action_blocklist` 五語系）。
 
 ## 2.20.0 - 2026-12-16
 

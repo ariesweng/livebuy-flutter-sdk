@@ -851,6 +851,9 @@ class DefaultPlayerTemplate {
     // 對 core `LivebuySDK.isOwnAuthorKey` 非同步探測並快取（未命中視為非自己）；測試 / host 可覆寫。
     bool Function(String? author)? isOwnAuthor,
     OwnAuthorProbe? ownAuthorProbe,
+    // comment-moderation-adjustments-flutter-template — 條款模式的讀取縫（選用；每次決定時才呼叫、不快取）。
+    // 預設讀 core `LivebuySDK.moderationTermsMode`；測試可注入。
+    LBModerationTermsMode Function()? moderationTermsModeProvider,
   })  : _openInAppBrowser = openInAppBrowser ?? _defaultInAppBrowserOpener,
         _openExternalUrl = openExternalUrl ?? _defaultExternalUrlOpener,
         feed = feed ?? DefaultActivityFeed(),
@@ -928,7 +931,12 @@ class DefaultPlayerTemplate {
       removeFromFeed: (authors, commentIds) => this.feed.removeChat(commentIds, authors),
       isOwnAuthor: isOwnAuthor,
       ownAuthorProbe: ownAuthorProbe,
+      termsModeProvider: moderationTermsModeProvider,
+      hasChatProvider: () => this.feed.history.any((it) => it.kind == LBFeedKind.chat),
     );
+    // comment-moderation-adjustments-flutter-template：feed 變動（直播 push、回放揭露、還原快照、
+    // 清除、移除皆經 notifyListeners）→ 判定是否提前彈條款。
+    this.feed.addListener(moderation.evaluateEntryPrompt);
     // #3 — surface backend layout keys this template version doesn't recognise.
     DefaultLayoutKeys.logUnknown('player', sdkConfig.layout?.player);
   }
@@ -1007,7 +1015,7 @@ class DefaultPlayerTemplate {
     final cached = to == null ? null : _feedSnapshotCache.snapshotFor(to);
     if (cached != null) {
       // 快取快照可能含之後才被封鎖的作者 → 還原前先濾掉（單次 restore，單次通知）。
-      feed.restore(moderation.withoutBlockedAuthors(cached.history));
+      feed.restore(moderation.withoutModeratedItems(cached.history));
       moderation.observeAuthors(feed.history.map((it) => it.author));
       _seenPushIds
         ..clear()
@@ -1208,7 +1216,8 @@ class DefaultPlayerTemplate {
   /// 回放留言 → feed 列；本 session 已封鎖的作者不再被回放重建帶回來（濾掉的不產生列）。
   List<LBFeedItem> _replayChatFeedItems(Iterable<LBComment> comments) => [
         for (final c in comments)
-          if (!moderation.isAuthorBlocked(c.author)) _replayChatFeedItem(c),
+          if (!moderation.isAuthorBlocked(c.author) && !moderation.isCommentReported(c.id))
+            _replayChatFeedItem(c),
       ];
 
   /// 回放聊天 bridge：把 core `onReplayChatRevealed` 送來的「回放當前已揭露前綴」reconcile 進
@@ -1316,7 +1325,7 @@ class DefaultPlayerTemplate {
           // 一般用戶 / 訪客留言 → chat row 帶暱稱，isHost=false，不去重。
           // sdk-comment-moderation-flutter-template：帶 commentId / author 供長按檢舉 / 封鎖；已封鎖作者直接略過
           // （不 append、不通知）。
-          if (moderation.isAuthorBlocked(author)) return;
+          if (moderation.isAuthorBlocked(author) || moderation.isCommentReported(id)) return;
           final ident = moderationIdentity('comment', id, author);
           feed.onChat(userName, text, commentId: ident.commentId, author: ident.author);
           moderation.observeAuthor(ident.author);

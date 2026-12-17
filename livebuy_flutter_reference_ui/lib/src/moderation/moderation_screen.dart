@@ -191,7 +191,7 @@ class ModerationSheetActions {
   final VoidCallback report;
   final VoidCallback block;
 
-  /// 長按選單的「封鎖名單與聯絡我們」：先關掉選單再開名單（單一畫面語意）。
+  /// 長按選單的「封鎖名單」：先關掉選單再開名單（單一畫面語意）。
   final VoidCallback openBlockList;
   final VoidCallback cancel;
   final void Function(int reason, String note) submit;

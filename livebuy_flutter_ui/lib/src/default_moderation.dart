@@ -53,8 +53,9 @@ class LBModerationTarget {
   int get hashCode => Object.hash(commentId, author, name, text);
 }
 
-/// 條款同意通過後要接續的動作。
-enum LBModerationPendingAction { report, block }
+/// 條款同意通過後要接續的動作。[enterChat] 是提前條款（第一次看到聊天室留言時彈出，`termsConsent` 的
+/// `target` 為 null）：沒有待續動作，同意後直接回 idle、留在聊天室。
+enum LBModerationPendingAction { report, block, enterChat }
 
 /// 封鎖名單畫面狀態。
 sealed class LBBlockListState {
@@ -79,7 +80,8 @@ class LBBlockListStateFailed extends LBBlockListState {
 }
 
 /// 檢舉 / 封鎖流程狀態機（`idle → chatAction → [termsConsent] → reportReason → submitting → idle`；
-/// `chatAction → [termsConsent] → submitting(block) → idle`；`blockList(...)`）。
+/// `chatAction → [termsConsent] → submitting(block) → idle`；`idle → termsConsent(null, enterChat) → idle`
+/// （提前條款）；`blockList(...)`）。`termsConsent` 的 `target` 只有 `enterChat` 時為 null。
 sealed class LBModerationState {
   const LBModerationState();
 }
@@ -94,7 +96,7 @@ class LBModerationStateChatAction extends LBModerationState {
 }
 
 class LBModerationStateTermsConsent extends LBModerationState {
-  final LBModerationTarget target;
+  final LBModerationTarget? target;
   final LBModerationPendingAction pending;
   const LBModerationStateTermsConsent(this.target, this.pending);
 }
@@ -309,6 +311,9 @@ enum LBModerationEventType {
   chooseBlock,
   acceptTerms,
   declineTerms,
+
+  /// 第一次看到聊天室留言：提前彈條款（是否該彈由 [shouldPromptTerms] 決定）。
+  promptTermsOnEnter,
   beginReport,
   finish,
   cancel,
@@ -363,6 +368,9 @@ LBModerationState _reduceIdle(LBModerationStateIdle state, LBModerationEvent eve
   if (event.type == LBModerationEventType.openBlockList) {
     return const LBModerationStateBlockList(LBBlockListStateLoading());
   }
+  if (event.type == LBModerationEventType.promptTermsOnEnter) {
+    return const LBModerationStateTermsConsent(null, LBModerationPendingAction.enterChat);
+  }
   return state;
 }
 
@@ -395,10 +403,56 @@ LBModerationState _reduceTerms(
     return _idle;
   }
   if (event.type != LBModerationEventType.acceptTerms) return state;
-  return state.pending == LBModerationPendingAction.report
-      ? LBModerationStateReportReason(state.target)
-      : LBModerationStateSubmitting(state.target, LBModerationPendingAction.block);
+  return resumeAfterTerms(state);
 }
+
+/// PURE：條款同意後接續的狀態。`enterChat` 回 idle（沒有待續動作）；`report` / `block` 缺 target（不應發生）
+/// 時維持原狀態。
+@visibleForTesting
+LBModerationState resumeAfterTerms(LBModerationStateTermsConsent state) {
+  final target = state.target;
+  switch (state.pending) {
+    case LBModerationPendingAction.enterChat:
+      return _idle;
+    case LBModerationPendingAction.report:
+      return target == null ? state : LBModerationStateReportReason(target);
+    case LBModerationPendingAction.block:
+      return target == null
+          ? state
+          : LBModerationStateSubmitting(target, LBModerationPendingAction.block);
+  }
+}
+
+/// PURE：「已同意」的有效判定——host 自己處理條款（`hostManaged`）視為已同意，否則看裝置紀錄。所有可能
+/// 進入 `termsConsent` 的路徑都經它。
+@visibleForTesting
+bool effectiveTermsAccepted(LBModerationTermsMode mode, bool stored) =>
+    mode == LBModerationTermsMode.hostManaged || stored;
+
+/// PURE：是否該在「第一次看到聊天室留言」時提前彈條款。只有 idle（不打斷其他 sheet / 對話框）、商家啟用、
+/// 尚未（有效）同意、本 session 未拒絕過、feed 已有聊天列時為 true。
+@visibleForTesting
+bool shouldPromptTerms({
+  required bool enabled,
+  required bool termsAccepted,
+  required bool declinedThisSession,
+  required bool hasChat,
+  required LBModerationState state,
+}) =>
+    state is LBModerationStateIdle &&
+    enabled &&
+    !termsAccepted &&
+    !declinedThisSession &&
+    hasChat;
+
+/// PURE：這次狀態轉移是不是使用者對條款的「拒絕」——只有明確按「暫不同意」（`declineTerms`，含檢舉 / 封鎖
+/// 流程中的暫不同意）才算。同意、`cancel()` 關閉、換片 `reset()` 蓋掉都不算。
+@visibleForTesting
+bool isTermsRefusal(
+    LBModerationState from, LBModerationEventType event, LBModerationState to) =>
+    from is LBModerationStateTermsConsent &&
+    to is LBModerationStateIdle &&
+    event == LBModerationEventType.declineTerms;
 
 LBModerationState _reduceReportReason(
     LBModerationStateReportReason state, LBModerationEvent event) {
@@ -637,6 +691,13 @@ class DefaultModeration extends ChangeNotifier {
   final String Function() _shopIdProvider;
   final void Function(Set<String> authors, Set<String> commentIds) _removeFromFeed;
 
+  /// 條款模式（每次要決定時才讀，不快取：host 可能重呼 `configure`）。預設讀 core
+  /// `LivebuySDK.moderationTermsMode`。
+  final LBModerationTermsMode Function() _termsModeProvider;
+
+  /// feed 目前是否已有聊天列（由 template 接線；活動列不算）。預設永遠 false（不提前提示）。
+  final bool Function() _hasChatProvider;
+
   /// comment-moderation-own-comment-flutter-template — 同步判斷「作者鍵是不是自己的」（預設讀 [_ownAuthors]
   /// 的探測快取；未命中 → false）與其快取。只注入 `isOwnAuthor` 而不注入 `ownAuthorProbe` 時不做任何探測。
   late final bool Function(String? author) _isOwnAuthor;
@@ -647,6 +708,17 @@ class DefaultModeration extends ChangeNotifier {
   LBModerationState _state = _idle;
   LBModerationOutcome? _lastOutcome;
   bool _termsAccepted = false;
+
+  /// 裝置同意紀錄是否已讀完（同步 store 立即為 true；非同步 store 回來——成功或失敗——才為 true）。
+  /// 提前條款要等讀完才判定，避免已同意的使用者在原生值回來前看到一閃而過的條款。
+  bool _termsLoaded = false;
+
+  /// session = 本實例的生命週期（隨 template 建立 / 釋放；換片不重置）。使用者在本 session 內明確按過
+  /// 「暫不同意」→ 不再提前詢問；不持久化。
+  bool _declinedTermsThisSession = false;
+
+  /// 本 session 已檢舉成功的留言 id，供新進（直播回聲 / 回放重建 / 還原快照）列過濾。
+  final Set<String> _reportedCommentIds = <String>{};
 
   /// 本 session 已封鎖的作者鍵（blockId → authors），供換片還原快照 / 回放重建 / 即時 push 過濾。
   final Map<String, Set<String>> _blockedAuthorsByBlockId = {};
@@ -662,12 +734,16 @@ class DefaultModeration extends ChangeNotifier {
     void Function(Set<String> authors, Set<String> commentIds)? removeFromFeed,
     bool Function(String? author)? isOwnAuthor,
     OwnAuthorProbe? ownAuthorProbe,
+    LBModerationTermsMode Function()? termsModeProvider,
+    bool Function()? hasChatProvider,
   })  : _service = service ?? const DefaultModerationService(),
         _termsStore = termsStore ?? NativeModerationTermsStore(),
         _configProvider = configProvider ?? (() => null),
         _videoIdProvider = videoIdProvider ?? (() => ''),
         _shopIdProvider = shopIdProvider ?? (() => ''),
         _removeFromFeed = removeFromFeed ?? ((_, __) {}),
+        _termsModeProvider = termsModeProvider ?? (() => LivebuySDK.moderationTermsMode),
+        _hasChatProvider = hasChatProvider ?? (() => false),
         _probesOwnAuthors = isOwnAuthor == null || ownAuthorProbe != null {
     _ownAuthors = OwnAuthorCache(ownAuthorProbe ?? LivebuySDK.isOwnAuthorKey, _onOwnAuthorChanged);
     _isOwnAuthor = isOwnAuthor ?? _ownAuthors.isOwn;
@@ -697,7 +773,11 @@ class DefaultModeration extends ChangeNotifier {
   List<LBModerationReportReason> get reportReasons =>
       _configProvider()?.reportReasons ?? const [];
 
-  bool get hasAcceptedTerms => _termsAccepted;
+  /// 有效同意：裝置已同意，或 host 自己處理條款（`hostManaged`）。
+  bool get hasAcceptedTerms => _effectiveTermsAccepted;
+
+  bool get _effectiveTermsAccepted =>
+      effectiveTermsAccepted(_termsModeProvider(), _termsAccepted);
 
   /// 這一列能否開長按選單：啟用 **且** 為一般觀眾留言 **且** 作者鍵不是自己的（[canOpen]）。同步；
   /// 「是不是自己的」讀探測結果快取，未命中保守視為非自己（見 [OwnAuthorCache]）。
@@ -767,6 +847,22 @@ class DefaultModeration extends ChangeNotifier {
     _apply(LBModerationEvent(LBModerationEventType.openActions, target: target));
   }
 
+  /// 第一次看到聊天室留言時由 template 呼叫（feed 變動、回到 idle 都會再判定）：商家啟用、尚未同意、
+  /// `sdkManaged`、本 session 未拒絕過時，進 `termsConsent(null, enterChat)`。非 idle 時不打斷。
+  @internal
+  void evaluateEntryPrompt() {
+    if (_disposed || !_termsLoaded || _state is! LBModerationStateIdle) return;
+    if (_declinedTermsThisSession || _effectiveTermsAccepted) return;
+    final prompt = shouldPromptTerms(
+      enabled: isModerationEnabled,
+      termsAccepted: false,
+      declinedThisSession: false,
+      hasChat: _hasChatProvider(),
+      state: _state,
+    );
+    if (prompt) _apply(const LBModerationEvent(LBModerationEventType.promptTermsOnEnter));
+  }
+
   /// 選「檢舉」：首次需先條款同意，之後進理由畫面。
   void chooseReport() => _apply(const LBModerationEvent(LBModerationEventType.chooseReport));
 
@@ -776,7 +872,7 @@ class DefaultModeration extends ChangeNotifier {
     await _runBlockIfSubmitting();
   }
 
-  /// 條款「同意」：寫入裝置紀錄並接續原動作（檢舉 → 理由畫面；封鎖 → 呼叫 core）。
+  /// 條款「同意」：寫入裝置紀錄並接續原動作（檢舉 → 理由畫面；封鎖 → 呼叫 core；提前條款 → 回 idle）。
   Future<void> acceptTerms() async {
     if (_state is! LBModerationStateTermsConsent) return;
     _markTermsAccepted();
@@ -784,7 +880,7 @@ class DefaultModeration extends ChangeNotifier {
     await _runBlockIfSubmitting();
   }
 
-  /// 條款「不同意」：取消原動作（不寫紀錄）。
+  /// 條款「不同意」：取消原動作（不寫紀錄）；本 session 內不再提前詢問。
   void declineTerms() => _apply(const LBModerationEvent(LBModerationEventType.declineTerms));
 
   /// 理由畫面送出（[reason] 為 [reportReasons] 的 id；越界由 core 失敗 → failed）。
@@ -799,6 +895,7 @@ class DefaultModeration extends ChangeNotifier {
         reason: reason,
         note: normalizedModerationNote(note),
       );
+      _hideReportedComment(state.target.commentId);
       _finish(const LBModerationOutcomeReported());
     } catch (e) {
       _finish(moderationOutcomeForError(e));
@@ -812,6 +909,13 @@ class DefaultModeration extends ChangeNotifier {
     if (_lastOutcome == null) return;
     _lastOutcome = null;
     notifyListeners();
+  }
+
+  /// 檢舉成功：記下 id 並從畫面移除該則（只動聊天列；冪等）。記入集合不受 [_finish] 的 submitting 守門
+  /// 影響——送出中換片時結果被丟棄，但檢舉確實成功，之後切回舊快照仍要濾掉。
+  void _hideReportedComment(String commentId) {
+    _reportedCommentIds.add(commentId);
+    _removeFromFeed(const <String>{}, {commentId});
   }
 
   Future<void> _runBlockIfSubmitting() async {
@@ -891,6 +995,22 @@ class DefaultModeration extends ChangeNotifier {
         .toList();
   }
 
+  /// 留言是否已被本 session 檢舉成功（直播回聲 / 回放重建 / 還原快照用）。
+  @internal
+  bool isCommentReported(String? commentId) =>
+      commentId != null && _reportedCommentIds.contains(commentId);
+
+  /// 把 [items] 中本 session 已封鎖作者、已檢舉留言的聊天列濾掉（還原快照用）。
+  @internal
+  List<LBFeedItem> withoutModeratedItems(List<LBFeedItem> items) {
+    if (_blockedAuthorsByBlockId.isEmpty && _reportedCommentIds.isEmpty) return items;
+    return items
+        .where((it) =>
+            it.kind != LBFeedKind.chat ||
+            (!isAuthorBlocked(it.author) && !isCommentReported(it.commentId)))
+        .toList();
+  }
+
   /// 換片 / 釋放：回到 idle（目標留言屬於上一支影片）。封鎖作者集合是使用者層級，**保留**。
   /// 已經 idle 且沒有 outcome → 不通知；否則通知**一次**。
   @internal
@@ -904,10 +1024,17 @@ class DefaultModeration extends ChangeNotifier {
   // MARK: Private
 
   void _apply(LBModerationEvent event) {
-    final next = reduceModeration(_state, event, termsAccepted: _termsAccepted);
+    final next = reduceModeration(_state, event, termsAccepted: _effectiveTermsAccepted);
     if (identical(next, _state)) return;
+    if (isTermsRefusal(_state, event.type, next)) _declinedTermsThisSession = true;
+    // `cancel()` 關閉提前條款：只收起對話框，當次不重判（避免連彈），等下一次 feed 變動再判定。
+    final prev = _state;
+    final closedEntryPrompt = prev is LBModerationStateTermsConsent &&
+        prev.pending == LBModerationPendingAction.enterChat &&
+        event.type == LBModerationEventType.cancel;
     _state = next;
     notifyListeners();
+    if (next is LBModerationStateIdle && !closedEntryPrompt) evaluateEntryPrompt();
   }
 
   /// 送出結束：只有仍在 submitting（沒被換片 reset 掉）才回報結果並回 idle。
@@ -928,18 +1055,25 @@ class DefaultModeration extends ChangeNotifier {
     try {
       value = _termsStore.isAccepted();
     } catch (_) {
+      _termsLoaded = true;
       return;
     }
     if (value is bool) {
       _termsAccepted = value;
+      _termsLoaded = true;
       return;
     }
     value.then((accepted) {
+      _termsLoaded = true;
       if (accepted && !_termsAccepted) {
         _termsAccepted = true;
         notifyListeners();
       }
-    }, onError: (Object _) {});
+      evaluateEntryPrompt();
+    }, onError: (Object _) {
+      _termsLoaded = true;
+      evaluateEntryPrompt();
+    });
   }
 
   /// 先記在記憶體（流程不被持久化卡住），再寫 store；寫入失敗只吞掉。

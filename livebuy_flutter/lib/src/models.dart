@@ -177,6 +177,20 @@ class LBConfigOptions {
   /// read it synchronously.
   final LBVodEndBehavior vodEndBehavior;
 
+  /// Who handles the terms-of-use consent that comment report / block asks for
+  /// (`comment-moderation-terms-mode-flutter-core`). Default
+  /// [LBModerationTermsMode.sdkManaged]: the SDK manages the consent.
+  /// [LBModerationTermsMode.hostManaged]: the SDK shows no terms dialog and
+  /// does not intercept report / block, treating the user as already agreed;
+  /// obtaining that consent is the host's compliance responsibility.
+  ///
+  /// A pure Dart-side setting: captured into [LivebuySDK.moderationTermsMode]
+  /// on every [LivebuySDK.configure] call (omitting it resets to
+  /// [LBModerationTermsMode.sdkManaged]), NEVER sent over the `tv.livebuy/sdk`
+  /// method channel and never persisted. The released native pin (4.36.0) has
+  /// no `moderationTermsMode` parameter on `configure`.
+  final LBModerationTermsMode moderationTermsMode;
+
   const LBConfigOptions({
     required this.apiKey,
     required this.secret,
@@ -193,6 +207,7 @@ class LBConfigOptions {
     this.enableDirectCloseButton = true,
     this.requireLoginForAddToCart = false,
     this.vodEndBehavior = LBVodEndBehavior.loop,
+    this.moderationTermsMode = LBModerationTermsMode.sdkManaged,
   })  : accessTokenProvider = null,
         memberId = null,
         memberName = null;
@@ -218,6 +233,7 @@ class LBConfigOptions {
     this.enableDirectCloseButton = true,
     this.requireLoginForAddToCart = false,
     this.vodEndBehavior = LBVodEndBehavior.loop,
+    this.moderationTermsMode = LBModerationTermsMode.sdkManaged,
   })  : apiKey = '',
         secret = '';
 }
@@ -347,6 +363,35 @@ enum LBVodEndBehavior {
       name == LBVodEndBehavior.advance.wireName
           ? LBVodEndBehavior.advance
           : LBVodEndBehavior.loop;
+}
+
+// MARK: - Moderation terms mode (comment-moderation-terms-mode-flutter-core)
+
+/// Who handles the terms-of-use consent for comment report / block, mirroring
+/// iOS `LBModerationTermsMode { sdkManaged, hostManaged }` / Android
+/// `LBModerationTermsMode { SDK_MANAGED, HOST_MANAGED }`. Chosen by the host at
+/// [LivebuySDK.configure] via [LBConfigOptions.moderationTermsMode];
+/// **defaults to [sdkManaged]**.
+///
+/// [wireName] is the same string RN uses; it is only used for parsing here —
+/// this value is not sent over the method channel.
+enum LBModerationTermsMode {
+  /// The SDK manages the terms consent (default).
+  sdkManaged('sdkManaged'),
+
+  /// The host handles consent itself: the SDK shows no terms dialog and does
+  /// not intercept report / block, treating the user as already agreed.
+  hostManaged('hostManaged');
+
+  final String wireName;
+  const LBModerationTermsMode(this.wireName);
+
+  /// Parse a string back to the enum, fail-safe: only exactly `'hostManaged'`
+  /// maps to [hostManaged]; `null` / unknown / wrong case map to [sdkManaged].
+  static LBModerationTermsMode fromWireName(String? name) =>
+      name == LBModerationTermsMode.hostManaged.wireName
+          ? LBModerationTermsMode.hostManaged
+          : LBModerationTermsMode.sdkManaged;
 }
 
 // MARK: - Environment (sdk-stat-endpoint-environment-selection-core +

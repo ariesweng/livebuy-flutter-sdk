@@ -75,7 +75,7 @@ class ModerationSheetShell extends StatelessWidget {
 
 // MARK: - ChatActionSheetView — 長按留言選單（`LBChatActionSheet`）
 
-/// 長按選單：提示列 + 被長按留言預覽 + 三列（檢舉留言 / 封鎖 {name} / 封鎖名單與聯絡我們）+ 取消。
+/// 長按選單：提示列 + 被長按留言預覽 + 三列（檢舉留言 / 封鎖 {name} / 封鎖名單）+ 取消。
 class ChatActionSheetView extends StatelessWidget {
   final ReferenceUITheme theme;
 

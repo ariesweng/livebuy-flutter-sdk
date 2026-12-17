@@ -152,7 +152,7 @@ const Map<String, String> msMY = {
   'moderation_action_title': 'Pilih tindakan untuk komen ini',
   'moderation_action_report': 'Laporkan komen',
   'moderation_action_block': 'Sekat {name}',
-  'moderation_action_blocklist': 'Senarai sekatan & hubungi kami',
+  'moderation_action_blocklist': 'Senarai sekatan',
   'moderation_report_title': 'Laporkan komen',
   'moderation_report_note_placeholder': 'Maklumat tambahan (pilihan)',
   'moderation_report_submit': 'Hantar laporan',
