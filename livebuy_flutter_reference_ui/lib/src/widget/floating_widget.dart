@@ -86,11 +86,14 @@ import 'widget_model.dart' show WidgetGoods;
 // `WidgetModel.isLive` / `CarouselCardView` key on `liveStatus == 1`. We pass `liveVideo`
 // STRAIGHT THROUGH to the card (we never build a live-forced copy — `LBVideoItem` is
 // immutable and we must not mutate the host's model). The card therefore reads LIVE iff
-// `liveVideo.liveStatus == 1`; in practice the container only routes a genuine live
-// stream (`WidgetModel.liveVideo`) into this surface, so it reads LIVE. A non-live
-// `liveVideo` would render the VOD duration pill instead — an accepted approximation
-// (documented in `CarouselCardView`'s kind mapping). NO separate upcoming / replay
-// handling.
+// `liveVideo.liveStatus == 1`. The widget FLOATING mode routes a genuine live stream
+// (`WidgetModel.liveVideo`) into this surface; the drop-in `LivebuyLiveEntry` may also hold a replay /
+// ended video (rb-flutter-live-entry-show-non-live-video) and therefore hands this surface a DISPLAY copy
+// (`lbLiveEntryDisplayItem`, `liveStatus` 3) when a non-live video carries `liveStatus == 1`, so the LIVE
+// tag only ever appears on a real live. A non-live `liveVideo` renders the VOD duration pill instead
+// (documented in `CarouselCardView`'s kind mapping). NO separate upcoming / replay handling here. NOTE
+// `onTap` is called with the `liveVideo` this surface RECEIVED (possibly that copy): a caller that passes
+// a copy MUST route with its original object.
 //
 // CLOSE-TAP ISOLATION (`e.stopPropagation()` — sdk-components.jsx 695-696; the canonical
 // component swallows the pointer on BOTH `onPointerDown` and `onClick`):

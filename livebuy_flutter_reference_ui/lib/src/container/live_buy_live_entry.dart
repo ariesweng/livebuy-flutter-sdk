@@ -20,12 +20,16 @@
 // It is an OVERLAY drop-in: place it as a direct child of a `Stack`; its visible state
 // builds a corner-anchored `Positioned`, its hidden state a `SizedBox.shrink()`.
 //
-// floating_setting (rb-flutter-floating-entry-position-timing): the resting corner and the
-// appearance timing are driven by three host-injected RAW wire values — `config.position`
-// (`left_bottom` / `right_bottom`), `config.timing` (`immediate` / `delay`) and
-// `config.delaySeconds`. The host reads them out of `sdkConfig.extensions['floating_setting']`;
-// this container NEVER reads `extensions` itself and never interprets backend semantics. All
-// three settings apply in BOTH `draggable` modes: the two render branches each already return a
+// floating_setting (rb-flutter-floating-entry-position-timing, rb-flutter-live-entry-auto-apply-
+// floating-setting): the resting corner, the appearance timing and the on/off switch come from the
+// merchant's backend `sdkConfig.extensions['floating_setting']`, which THIS container reads itself
+// (`LivebuySDK.getSdkConfig()`, or `config.sdkConfig` when the host gave one) — the host no longer
+// has to. `config.position` / `config.timing` / `config.delaySeconds` are the host's OVERRIDES:
+// priority host-filled value > backend `floating_setting` > built-in fallback (bottom-right /
+// immediate / 3 s), merged in ONE pure function (`resolveFloatingEntrySetting`,
+// `floating_entry_setting.dart`). `enable` explicitly closed (`0` / `'0'` / `false`) → no polling and
+// nothing rendered. The poll loop is `createLiveEntryPoller` (`live_entry_poller.dart`). All
+// three position / timing / delay settings apply in BOTH `draggable` modes: the two render branches each already return a
 // `Positioned` carrying explicit `right` + `bottom`, so switching corner is a named-argument
 // swap — no extra widget node, no layout change. ⚠️ Flutter-specific: the drag offset is folded
 // straight INTO the `Positioned` edge value (not a transform layer), so the offset's SIGN FLIPS
@@ -35,8 +39,10 @@
 //
 // Difference vs `LivebuyWidget` (avoid confusion): `LivebuyWidget` = a shop's live LIST
 // (carousel / grid); `LivebuyLiveEntry` = a SINGLE auto-detected「現正直播」entry card —
-// the host names no video; the container polls `fetchLatestLive` for the current
-// `liveStatus == 1` session.
+// the host names no video; the container polls `fetchLatestLive` for the current live — or, when
+// there is none, the latest / specified video the backend `floating_setting` selects (any video with a
+// playable URL shows; only a real live — `type == 2 && liveStatus == 1` — carries the LIVE tag;
+// rb-flutter-live-entry-show-non-live-video).
 //
 // close-grace (rb-flutter-live-entry-close-grace-period): a host mounts this container only while
 // `CollapsibleLivebuyPlayer` is NOT showing a video (host-owned `sessionVideo == null` gate), so
@@ -53,7 +59,7 @@
 // `config.liveEndedSignal` (`Stream<void>`) rather than an ambient bus — Flutter's core
 // event listener is a SINGLE interceptor the host owns (returning `LBEventReply`), so the
 // host pumps the signal from its own `pollReceived` + `live_end == 1` handling. Absent the
-// signal, the 30s poll + `liveStatus == 1` gate still absorbs an ended live within one
+// signal, the 30s poll (which no longer returns that live as a live) still absorbs an ended live within one
 // interval.
 //
 // PURE ASSEMBLY (governance): pixels reuse the existing `FloatingWidgetView` surface; the
@@ -78,11 +84,14 @@ import '../safearea/lb_safe_area.dart';
 import '../widget/external_live.dart' show externalLiveAwareTap;
 import '../widget/floating_widget.dart';
 import 'collapsible_live_buy_player.dart' show clampFloatingOffset;
+import 'floating_entry_setting.dart';
 import 'live_buy_player.dart' show LivebuyPlayer, LivebuyPlayerConfig;
 import 'live_entry_close_gate.dart'
     show LiveEntryCloseGate, liveEntryCloseGraceRemainingMs, msSinceLastPlayerClose;
 import 'live_entry_dismiss_memory.dart'
     show LiveEntryDismissMemory, liveEntryInitialDismissedForId;
+import 'live_entry_floating_gate.dart' show lbLiveEntryDisplayItem, lbLiveEntryIsLiveNow;
+import 'live_entry_poller.dart';
 import 'live_entry_position_timing.dart';
 import 'sdk_config_resolution.dart' show startSdkConfigResolution;
 import 'widget_data.dart' show lbWidgetEffectiveTap;
@@ -91,9 +100,13 @@ import 'widget_data.dart' show lbWidgetEffectiveTap;
 // Pure predicates (parity iOS lbLiveEntry* / Android lbLiveEntry* / RN liveEntry*)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Gate: a `fetchLatestLive` result counts as「現正直播」ONLY when `liveStatus == 1`.
+/// LIVE-ONLY gate: a `fetchLatestLive` result counts as「現正直播」ONLY when `liveStatus == 1`.
 /// Absorbs `null`, `liveStatus == 3` (external-platform live, e.g. Facebook), and a
 /// `ty:"live"` VOD fallback (`liveStatus != 1`) → all return `null`. Pure.
+///
+/// Since rb-flutter-live-entry-show-non-live-video this is NO LONGER the floating entry's gate (that is
+/// `lbLiveEntryFloatingGate`, `live_entry_floating_gate.dart`, which also lets replays through). It is
+/// kept untouched for the in-player live-now pill (`LiveNowPollController`), which stays live-only.
 LBVideoItem? liveEntryGate(LBVideoItem? video) =>
     (video != null && video.liveStatus == 1) ? video : null;
 
@@ -124,7 +137,8 @@ class LiveEntryState {
   /// The id of the live last applied — detects "new live" to reset `dismissed`.
   final String? lastLiveId;
 
-  /// Live ids reported ENDED — treated as "no live" by [applyLiveEntry] (backend-lag guard).
+  /// Live ids reported ENDED — a video that still comes back AS A LIVE with one of these ids is treated
+  /// as "no live" by [applyLiveEntry] (backend-lag guard); the same id arriving as a replay shows.
   final Set<String> endedLiveIds;
 
   const LiveEntryState({
@@ -138,8 +152,9 @@ class LiveEntryState {
 /// The initial (no-live, not-dismissed) state.
 const LiveEntryState initialLiveEntryState = LiveEntryState();
 
-/// Apply an already-GATED result (or `null`). A live whose id was already reported ENDED is
-/// treated as "no live" (avoids resurfacing a just-ended live on a stale fetch); on a
+/// Apply an already-GATED result (or `null`). A video whose id was already reported ENDED AND that still
+/// comes back as a live (`lbLiveEntryIsLiveNow`) is treated as "no live" (avoids resurfacing a just-ended
+/// live on a stale fetch; the same id arriving later as a replay is shown); on a
 /// live-`id` change reset `dismissed` and update `lastLiveId`; finally update `live`.
 /// Transition order mirrors iOS / Android `apply` + the example `_applyLive`.
 ///
@@ -158,8 +173,8 @@ LiveEntryState applyLiveEntry(
   String? lastDismissedId,
 }) {
   var next = gated;
-  if (next != null && state.endedLiveIds.contains(next.id)) {
-    next = null; // ended → never resurface
+  if (next != null && state.endedLiveIds.contains(next.id) && lbLiveEntryIsLiveNow(next)) {
+    next = null; // ended → never resurface a STALE LIVE (a replay of the same id is allowed)
   }
   final newId = next?.id;
   if (liveEntryShouldResetDismiss(state.lastLiveId, newId)) {
@@ -181,13 +196,14 @@ LiveEntryState applyLiveEntry(
   );
 }
 
-/// The shown live has ENDED (host signalled via `liveEndedSignal`). If the currently-shown
-/// entry is a live (`liveStatus == 1`), hide it IMMEDIATELY (don't wait for the next poll)
-/// and remember its id so a stale fetch cannot resurface it. No-op when not currently
-/// showing a live. Parity iOS / Android `handleLiveEnded` / RN `liveEntryHandleEnded`.
+/// The shown live has ENDED (host signalled via `liveEndedSignal`, global — carries no id). If the
+/// currently-shown entry is a live (`lbLiveEntryIsLiveNow`: `type == 2 && liveStatus == 1`), hide it
+/// IMMEDIATELY (don't wait for the next poll) and remember its id so a stale fetch cannot resurface it.
+/// No-op when not currently showing a live (a replay / upcoming / ended video stays, even a `type == 1`
+/// replay that carries `liveStatus == 1`). Parity iOS / Android `handleLiveEnded` / RN `liveEntryHandleEnded`.
 LiveEntryState liveEntryHandleEnded(LiveEntryState state) {
   final live = state.live;
-  if (live == null || live.liveStatus != 1) return state;
+  if (live == null || !lbLiveEntryIsLiveNow(live)) return state;
   return LiveEntryState(
     live: null,
     dismissed: state.dismissed,
@@ -195,6 +211,19 @@ LiveEntryState liveEntryHandleEnded(LiveEntryState state) {
     endedLiveIds: <String>{...state.endedLiveIds, live.id},
   );
 }
+
+/// The backend `floating_setting` turned the entry OFF while a live is shown: drop the live NOW (the
+/// next poll must not have to). ONLY `live` changes — `dismissed` / `lastLiveId` / `endedLiveIds`
+/// stay, so re-enabling and re-detecting the SAME live keeps a prior dismissal. No live → returns the
+/// SAME state object (callers skip a pointless rebuild). Parity iOS `live = nil` / RN `liveEntryClearLive`.
+LiveEntryState liveEntryClearLive(LiveEntryState state) => state.live == null
+    ? state
+    : LiveEntryState(
+        live: null,
+        dismissed: state.dismissed,
+        lastLiveId: state.lastLiveId,
+        endedLiveIds: state.endedLiveIds,
+      );
 
 /// Record the user closing the entry for the current live. Pure — does NOT touch
 /// `LiveEntryDismissMemory` itself; that impure write (`recordDismissed`, so the dismissal survives
@@ -260,7 +289,7 @@ class LivebuyLiveEntryConfig {
   /// Android `Flow<Unit>` / RN subscribe-function / iOS ambient `NotificationCenter`). The
   /// host adds an event from its own `pollReceived` + `live_end == 1` handling. Needed
   /// because Flutter's core event listener is a SINGLE host-owned interceptor (the container
-  /// must not steal it). Default: `null` → the 30s poll + `liveStatus == 1` gate still
+  /// must not steal it). Default: `null` → the 30s poll (an ended live no longer comes back as a live) still
   /// absorbs an ended live within one interval.
   final Stream<void>? liveEndedSignal;
 
@@ -274,30 +303,38 @@ class LivebuyLiveEntryConfig {
   /// `inset: CGSize` / Android `inset: DpOffset` / RN `inset: { x, y }`.
   final Offset inset;
 
-  // -- floating_setting (rb-flutter-floating-entry-position-timing) ------------
+  // -- floating_setting (rb-flutter-floating-entry-position-timing,
+  //    rb-flutter-live-entry-auto-apply-floating-setting) ------------
   //
-  // 這三個欄位收的是 host 從 `sdkConfig.extensions['floating_setting']` 讀出來的 **raw wire 值**。
-  // `extensions` 是 opaque raw bag(`sdk-config` capability 明文規定 SDK 不解讀其語意)，所以容器
-  // **不**自己去讀它、**不**解讀後端語意 —— 讀取與注入是 host 責任。`floating_setting` 的
-  // `enable`(要不要掛載本容器)與 app scope 四欄 `live` / `video` / `video_source` / `video_id`
-  // (選片邏輯)不在本層範圍。全部省略 → 行為與這三個欄位落地前逐字相同。
+  // 這三個欄位是 host 的**覆寫**(raw wire 值)。容器**自己**從後台 `sdkConfig.extensions['floating_setting']`
+  // 讀設定(host 明確給 `config.sdkConfig` 時以它為準)，所以 host 不必注入。優先序：**host 明確填的值
+  // (不是 null) > 後台 `floating_setting` > 內建 fallback(右下 / immediate / 3 秒)**，三個欄位各自獨立判斷，
+  // 合併只發生在純函式 `resolveFloatingEntrySetting`。`extensions` 對 core 仍是 opaque raw bag；解讀只發生在
+  // 本 reference-ui 層。`enable` 由後台決定(明確 `0` / `'0'` / `false` → 不輪詢、不渲染)，host 沒有覆寫欄位。
+  // app scope 四欄 `live` / `video` / `video_source` / `video_id` 不在本層範圍(本 change 不讀)。
 
-  /// 初始落點的 raw wire 值(`'left_bottom'` / `'right_bottom'`)。省略 → `null` → 正規化為右下，
-  /// 即本欄位落地前 Flutter 的唯一行為。正規化走 `normalizeFloatingPosition`，**嚴格相等**：
+  /// 初始落點的 raw wire 值(`'left_bottom'` / `'right_bottom'`)的 host 覆寫。省略 → `null` → 改取後台
+  /// `floating_setting.position`，後台也沒有才用內建 fallback 右下(注意：後端在商家沒設定時補的是
+  /// `left_bottom`，所以未注入 host 的預設落點跟後台一致，可能由右下變左下，這是刻意的)。正規化走 `normalizeFloatingPosition`，**嚴格相等**：
   /// `' left_bottom '` / `'LEFT_BOTTOM'` 與任何白名單外字串一律落回右下。
   /// 兩種 [draggable] 模式都生效(兩個 render 分支本來就各自是一個帶顯式 `right` + `bottom` 的
   /// `Positioned`，換邊只換具名參數 → 零新增節點、零版面副作用)。
   final String? position;
 
-  /// 出現時機的 raw wire 值(`'immediate'` / `'delay'`)。省略 → `null` → 正規化為立即，即本欄位
-  /// 落地前 Flutter 的唯一行為(無等待、無進場動畫、零額外 widget 節點)。正規化走
+  /// 出現時機的 raw wire 值(`'immediate'` / `'delay'`)的 host 覆寫。省略 → `null` → 改取後台
+  /// `floating_setting.timing`，後台也沒有才用內建 fallback 立即(無等待、無進場動畫、零額外 widget 節點)。正規化走
   /// `normalizeFloatingTiming`，同一條嚴格相等契約。
   final String? timing;
 
-  /// [timing] 為 `'delay'` 時的等待秒數。預設 [kLiveEntryDefaultDelaySeconds]（`3`，對齊後端
-  /// Int-秒欄位 `delay` 自己的預設）。`<= 0` 收斂為零等待。`'immediate'` 時完全無作用。
+  /// [timing] 為 `'delay'` 時的等待秒數的 host 覆寫。省略 → `null`(**不是** 3)→ 改取後台
+  /// `floating_setting.delay`(小數秒保留)，後台也沒有才用 fallback [kLiveEntryDefaultDelaySeconds]
+  /// （`3`，對齊後端 Int-秒欄位 `delay` 自己的預設）。host **明確填**的值(含 `3`)一律優先於後台。
+  /// `<= 0` 收斂為零等待。`'immediate'` 時完全無作用。
   /// 欄位名帶 `Seconds` 後綴，以免與同 class 的 [Duration] 型別欄位 [pollInterval] 混淆。
-  final int delaySeconds;
+  ///
+  /// ⚠️ 型別由 `int`(預設 3)改為 `int?`(預設 `null`)，才分得出「沒填」與「明確填 3」；
+  /// 傳 `int` 的建構呼叫源碼相容，讀它當 `int` 用的呼叫端需處理 `null`。
+  final int? delaySeconds;
 
   const LivebuyLiveEntryConfig({
     this.sdkConfig,
@@ -311,7 +348,7 @@ class LivebuyLiveEntryConfig {
     this.inset = const Offset(12, 24),
     this.position,
     this.timing,
-    this.delaySeconds = kLiveEntryDefaultDelaySeconds,
+    this.delaySeconds,
   });
 }
 
@@ -362,7 +399,7 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
   VoidCallback? _cancelSdkConfig;
 
   // Drag state (parity example floating-live-draggable): anchored at the resting corner
-  // `_position` (resting committed {0,0}), clamped on-screen via the reference-ui pure
+  // the resolved position (resting committed {0,0}), clamped on-screen via the reference-ui pure
   // `clampFloatingOffset`. The resting inset is `widget.config.inset` (default `Offset(12, 24)`,
   // PROMOTED from the former private `_inset`) — SINGLE source for both the `Positioned` and the
   // clamp, in BOTH corners.
@@ -370,15 +407,32 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
   Offset _committed = Offset.zero;
   Size _cardSize = Size.zero;
 
-  // -- floating_setting (rb-flutter-floating-entry-position-timing) ------------
+  // -- floating_setting (rb-flutter-floating-entry-position-timing,
+  //    rb-flutter-live-entry-auto-apply-floating-setting) ------------
   //
-  // 兩個 raw wire 值在這裡各自正規化 ONE TIME；下游全部只讀這兩個解析後的值，fallback 不散落。
+  // host 值 + 後台 `extensions` + fallback 只在 `resolveFloatingEntrySetting` 合併一次(`_setting`)；
+  // 下游全部只讀解析後的值，fallback / 字串比對不散落。`_extensions` 是目前已讀到的後台 bag
+  // (`null` = 尚未就緒)。⚠️ 解析結果**刻意不快取成成員欄位**：解析值一律經 `_setting` 即時衍生，
+  // 排程點在**觸發當下**才讀它。若把解析後的 timing 存起來、在 `didUpdateWidget` 拿來跟
+  // 新值比較，後台設定晚到後的下一次 host 重建就會被當成「timing 變了」→ 重播基準值 → 收回已現身的入口。
 
-  /// 解析後的靜止角落。
-  late LBFloatingEntryPosition _position;
+  /// 目前已讀到的後台 `sdkConfig.extensions`；`null` = 尚未就緒(explicit `config.sdkConfig` 例外：建構即就緒)。
+  Map<String, Object?>? _extensions;
 
-  /// 解析後的出現時機。
-  late LBFloatingEntryTiming _timing;
+  /// host 值 + [_extensions] + fallback 的解析結果(即時計算，見上方 ⚠️)。
+  FloatingEntrySetting get _setting => resolveFloatingEntrySetting(
+        hostPosition: widget.config.position,
+        hostTiming: widget.config.timing,
+        hostDelaySeconds: widget.config.delaySeconds,
+        extensions: _extensions,
+      );
+
+  /// 可取消的輪詢等待(取代裸 `Future.delayed`)；`dispose` 時取消，第一輪等 config 也靠它收乾淨。
+  final LiveEntrySleeper _sleeper = LiveEntrySleeper();
+
+  /// 這一次出現是否要播進場動畫：只由 `_reconcileAppearance` 排程時決定(`delay` → true)，
+  /// `immediate` / 同步現身 → false。build 與 `_onAppearTimerFired` 只在它為 true 時才包動畫節點 / `forward`。
+  bool _playsEntrance = false;
 
   /// 出現時機閘。寫入點共 **5** 處（`grep -n "_appeared"` 列舉，rb-flutter-live-entry-close-grace-period
   /// 前是 4 處，見下方 CHANGE HISTORY）：[initState] / [_applyFloatingSettingUpdate] /
@@ -403,24 +457,32 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
   /// `delay` 模式的倒數排程。`null` = 沒有在倒數。
   Timer? _appearTimer;
 
-  /// 進場動畫 controller。**只在 `_timing == delay` 時建立** —— `immediate` 路徑零 `Ticker`、
-  /// 零 `Timer`、零額外 widget 節點。
+  /// 進場動畫 controller。**只在排到 `delay` 時惰性建立**(`_ensureEntrance`) —— `immediate` 路徑零
+  /// `Ticker`、零額外 widget 節點。
   AnimationController? _entrance;
   CurvedAnimation? _entranceCurved;
 
   /// 入口「可顯示」：偵測到直播且未被使用者關閉。`delay` 的倒數從這個布林翻成 true 起算
   /// (而不是容器掛載 —— 容器由 host 常駐掛載，見 design D4)。
-  bool get _eligible => _state.live != null && !_state.dismissed;
+  bool get _eligible =>
+      _state.live != null && !_state.dismissed && lbFloatingEntryEnabled(_extensions);
 
   @override
   void initState() {
     super.initState();
-    _position = normalizeFloatingPosition(widget.config.position);
-    _timing = normalizeFloatingTiming(widget.config.timing);
+    // Only an explicit `config.sdkConfig` is readable synchronously; otherwise `null` until the first
+    // poll round reads `LivebuySDK.getSdkConfig()` (no synchronous getter exists on Flutter).
+    _extensions = widget.config.sdkConfig?.extensions;
     // rb-flutter-live-entry-close-grace-period: AND the per-timing baseline with "no close-grace
     // currently active" — see the `_appeared` field doc above for the full contract.
-    _appeared = lbLiveEntryInitialAppeared(_timing) && _closeGraceRemainingMs() <= 0;
-    _setUpEntrance();
+    // rb-flutter-live-entry-auto-apply-floating-setting: the baseline now resolves the timing from
+    // the extensions readable AT CONSTRUCTION (`lbLiveEntryInitialAppearedFor`).
+    _appeared = lbLiveEntryInitialAppearedFor(widget.config.timing, _extensions) &&
+        _closeGraceRemainingMs() <= 0;
+    // Not eligible yet → this only drops the gate back to `false` (no Timer): the entry's first
+    // transition to "showable" then decides immediate-vs-scheduled from the setting AS OF THAT MOMENT.
+    // Without it a backend `delay` read in round 1 would be skipped by the construction-time `true`.
+    _reconcileAppearance();
     // Synchronous fallback theme so build never sees null; refined from sdkConfig once it
     // resolves (retried while `configure()` is in flight — rb-flutter-container-sdk-config-retry;
     // every retry failing keeps this fallback theme).
@@ -432,7 +494,7 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
       explicit: widget.config.sdkConfig,
       onResolved: _applySdkConfigTheme,
     );
-    _pollLatestLive();
+    _startPolling();
     _subscribeLiveEnded();
   }
 
@@ -445,41 +507,47 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     _applyFloatingSettingUpdate(oldWidget.config);
   }
 
-  /// Re-resolve the three `floating_setting` seams when the host swaps the config in place.
-  /// A `timing` flip rebuilds the entrance controller and re-seeds the appearance gate from the
-  /// pure initial-value function (so the new mode starts from ITS baseline, not the old one's).
+  /// Re-evaluate when the HOST swaps the config in place. Compares the setting resolved from the OLD
+  /// host values against the one resolved from the NEW host values, BOTH against the same current
+  /// [_extensions] — so a difference can only come from the host, never from a backend setting that
+  /// merely arrived since the last build (which must not pull an already-shown entry back).
+  /// A `timing` flip rebuilds the entrance controller and re-seeds the appearance gate from the pure
+  /// initial-value function (so the new mode starts from ITS baseline, not the old one's).
   void _applyFloatingSettingUpdate(LivebuyLiveEntryConfig old) {
-    final nextPosition = normalizeFloatingPosition(widget.config.position);
-    final nextTiming = normalizeFloatingTiming(widget.config.timing);
-    final timingChanged = nextTiming != _timing;
-    final changed = nextPosition != _position ||
+    final before = resolveFloatingEntrySetting(
+      hostPosition: old.position,
+      hostTiming: old.timing,
+      hostDelaySeconds: old.delaySeconds,
+      extensions: _extensions,
+    );
+    final after = _setting;
+    final timingChanged = after.timing != before.timing;
+    final changed = after.position != before.position ||
         timingChanged ||
-        old.delaySeconds != widget.config.delaySeconds;
+        after.delaySeconds != before.delaySeconds;
     if (!changed) return;
     setState(() {
-      _position = nextPosition;
       if (timingChanged) {
-        _timing = nextTiming;
         _tearDownEntrance();
-        _setUpEntrance();
         _cancelAppearTimer();
         // rb-flutter-live-entry-close-grace-period: same AND composition as `initState` above.
-        _appeared = lbLiveEntryInitialAppeared(_timing) && _closeGraceRemainingMs() <= 0;
+        _appeared = lbLiveEntryInitialAppeared(after.timing) && _closeGraceRemainingMs() <= 0;
       }
       _reconcileAppearance();
     });
   }
 
-  void _setUpEntrance() {
-    if (_timing != LBFloatingEntryTiming.delay) return; // immediate: no Ticker at all
-    final controller =
-        AnimationController(vsync: this, duration: kLiveEntryEntranceDuration);
+  /// Lazily build the entrance controller — only when a `delay` appearance is actually scheduled, so
+  /// `immediate` stays at zero `Ticker`s and a backend `timing` that arrives late still gets one.
+  void _ensureEntrance() {
+    if (_entrance != null) return;
+    final controller = AnimationController(vsync: this, duration: kLiveEntryEntranceDuration);
     _entrance = controller;
-    _entranceCurved =
-        CurvedAnimation(parent: controller, curve: kLiveEntryEntranceCurve);
+    _entranceCurved = CurvedAnimation(parent: controller, curve: kLiveEntryEntranceCurve);
   }
 
   void _tearDownEntrance() {
+    _playsEntrance = false;
     _entranceCurved?.dispose();
     _entranceCurved = null;
     _entrance?.dispose();
@@ -507,8 +575,8 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
   /// `floating_setting` delay (`lbLiveEntryAppearDelay`) and [_closeGraceRemainingMs]. A merchant
   /// `delaySeconds` at or above the fixed 2s grace (the common case) makes this identical to the
   /// pre-existing configured delay — zero new behaviour.
-  int _effectiveAppearDelayMs() => math.max(
-        lbLiveEntryAppearDelay(_timing, widget.config.delaySeconds).inMilliseconds,
+  int _effectiveAppearDelayMs(FloatingEntrySetting setting) => math.max(
+        lbLiveEntryAppearDelay(setting.timing, setting.delaySeconds).inMilliseconds,
         _closeGraceRemainingMs(),
       );
 
@@ -541,10 +609,15 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     }
     if (_appeared || _appearTimer != null) return; // 已顯示 / 已在倒數 → 不重播
 
-    if (_timing != LBFloatingEntryTiming.delay) {
+    // rb-flutter-live-entry-auto-apply-floating-setting: the setting is read HERE, at the moment the
+    // entry becomes showable — never from a value cached at an earlier build — so a backend `timing`
+    // / `delay` read after the entry already appeared only takes effect for the NEXT appearance.
+    final setting = _setting;
+    if (setting.timing != LBFloatingEntryTiming.delay) {
       // immediate (rb-flutter-live-entry-close-grace-period)：只有「剛關閉過播放器」才需要真的等；
       // 冷開 / grace 已過 → 0ms，同步顯示，逐位元對齊本 change 之前的行為。
       final graceMs = _closeGraceRemainingMs();
+      _playsEntrance = false;
       if (graceMs <= 0) {
         _appeared = true;
         return;
@@ -556,8 +629,10 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     // delay：既有「一律排 Timer」結構不變，秒數改由 `_effectiveAppearDelayMs`
     // （math.max(商家設定, close-grace)）決定 —— 商家 delaySeconds 通常 ≥ 固定 2s grace，此時等同
     // 無新行為。
+    _ensureEntrance();
+    _playsEntrance = true;
     _appearTimer = Timer(
-      Duration(milliseconds: _effectiveAppearDelayMs()),
+      Duration(milliseconds: _effectiveAppearDelayMs(setting)),
       _onAppearTimerFired,
     );
   }
@@ -566,12 +641,13 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     _appearTimer = null;
     if (!mounted) return;
     setState(() => _appeared = true);
-    _entrance?.forward(from: 0);
+    if (_playsEntrance) _entrance?.forward(from: 0);
   }
 
   @override
   void dispose() {
     _cancelAppearTimer();
+    _sleeper.cancel();
     _tearDownEntrance();
     _liveEndedSub?.cancel();
     _cancelSdkConfig?.call();
@@ -608,24 +684,56 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     });
   }
 
-  /// Poll loop. `try/catch` (not a swallowed catch) distinguishes "no live" (gated → null
-  /// clears the entry) from "request failed / not yet configured" (throw → keep state, 3s
-  /// fast retry). Success → steady `pollInterval` cadence. Runs while mounted.
-  Future<void> _pollLatestLive() async {
-    while (mounted) {
-      try {
-        final v = await LivebuySDK.fetchLatestLive(widget.shopId);
-        if (!mounted) return;
-        _applyState(applyLiveEntry(
-          _state,
-          liveEntryGate(v),
-          lastDismissedId: LiveEntryDismissMemory.instance.lastDismissedId,
-        ));
-        await Future<void>.delayed(widget.config.pollInterval);
-      } catch (_) {
-        await Future<void>.delayed(const Duration(seconds: 3));
-      }
-    }
+  /// Start the poll loop (rb-flutter-live-entry-auto-apply-floating-setting): the loop itself is the
+  /// pure, injected `createLiveEntryPoller` (`live_entry_poller.dart`); this State only wires its
+  /// effects. `try/catch` inside the poller (not a swallowed catch) distinguishes "no live" (gated →
+  /// null clears the entry) from "request failed / not yet configured" (throw → keep state, 3s fast
+  /// retry). Success → steady `pollInterval` cadence. Runs while mounted.
+  void _startPolling() {
+    final poller = createLiveEntryPoller(LiveEntryPollerDeps(
+      pollInterval: () => widget.config.pollInterval,
+      initialExtensions: _extensions,
+      readExtensions: _readExtensions,
+      fetchLatestLive: () => LivebuySDK.fetchLatestLive(widget.shopId),
+      sleep: _sleeper.sleep,
+      isCancelled: () => !mounted,
+      publishExtensions: _publishExtensions,
+      clearLive: _clearLive,
+      apply: _applyPolled,
+    ));
+    unawaited(poller.run());
+  }
+
+  /// An explicit `config.sdkConfig` wins (no channel read — same rule as `startSdkConfigResolution`);
+  /// otherwise `LivebuySDK.getSdkConfig()` (throws `NOT_CONFIGURED` before `configure()` → the poller
+  /// treats it as "not ready yet").
+  Future<Map<String, Object?>?> _readExtensions() async {
+    final explicit = widget.config.sdkConfig;
+    if (explicit != null) return explicit.extensions;
+    return (await LivebuySDK.getSdkConfig()).extensions;
+  }
+
+  /// A read produced different extensions: just rebuild. Deliberately does NOT touch `_appeared`,
+  /// the appear timer or the entrance controller — a backend setting that arrives after the entry
+  /// already appeared must not pull it back (design D4).
+  void _publishExtensions(Map<String, Object?> next) {
+    if (!mounted) return;
+    setState(() => _extensions = next);
+  }
+
+  /// `enable` read as closed: drop the live that is currently shown (no-op when none).
+  void _clearLive() {
+    if (!mounted || _state.live == null) return;
+    _applyState(liveEntryClearLive(_state));
+  }
+
+  void _applyPolled(LBVideoItem? gated) {
+    if (!mounted) return;
+    _applyState(applyLiveEntry(
+      _state,
+      gated,
+      lastDismissedId: LiveEntryDismissMemory.instance.lastDismissedId,
+    ));
   }
 
   /// Close-button handler — the ONLY call site that records into `LiveEntryDismissMemory`
@@ -675,15 +783,31 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     // view edge). Zero → `inset` and the drag container below are identical to before.
     final EdgeInsets safe = lbChromeSafeInsets(lbResolveSafeArea(context).resolved);
     final live = _state.live;
-    if (_state.dismissed || live == null || !_appeared) return const SizedBox.shrink();
+    final setting = _setting;
+    // `enabled` closed (backend `floating_setting.enable` explicitly 0 / '0' / false) → render nothing.
+    if (!setting.enabled || _state.dismissed || live == null || !_appeared) {
+      return const SizedBox.shrink();
+    }
 
     // Reuse the FloatingWidgetView surface. onTap routing (dropin-live-entry-default-open-player-flutter,
     // mirrors widget): external-platform live → open URL (externalLiveAwareTap, highest precedence);
     // non-external → host `onTapVideo` if wired, else the DEFAULT that pushes a full-screen LivebuyPlayer
     // route (lbWidgetEffectiveTap). onClose forwards then marks dismissed.
+    //
+    // show-non-live-video (rb-flutter-live-entry-show-non-live-video): the card may now hold a replay /
+    // ended video, not only a live. The pixel layer draws its LIVE tag from `liveStatus == 1` alone, so
+    // it gets the DISPLAY copy (`lbLiveEntryDisplayItem`); `FloatingWidgetView` calls `onTap` with that
+    // copy, which is therefore DISCARDED — routing always uses the ORIGINAL `live` (host `onTapVideo`,
+    // the external-platform check and the default player all see the real object).
+    final routedTap = externalLiveAwareTap(
+      lbWidgetEffectiveTap(
+        widget.config.onTapVideo,
+        (item) => _openDefaultPlayer(context, item),
+      ),
+    );
     final card = FloatingWidgetView(
       theme: _theme,
-      liveVideo: live,
+      liveVideo: lbLiveEntryDisplayItem(live),
       width: widget.config.width,
       live: true,
       // rb-flutter-live-entry-hide-viewer-count: this 招攬入口 hides the reused card's
@@ -691,12 +815,7 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
       // (widget_overlay_view.dart FLOATING mode / reference_ui_design.dart
       // floatingPlayerCard) omit this parameter and keep showing it.
       showViewerCount: false,
-      onTap: externalLiveAwareTap(
-        lbWidgetEffectiveTap(
-          widget.config.onTapVideo,
-          (item) => _openDefaultPlayer(context, item),
-        ),
-      ),
+      onTap: (_) => routedTap(live),
       onClose: () {
         widget.config.onClose?.call();
         _dismiss();
@@ -706,11 +825,11 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     // `delay` only: wrap the CARD (not the positioning `Positioned`) so the scale anchors on the
     // card's own corner, matching the design's `transformOrigin`. `immediate` uses the bare card
     // — ZERO extra widget nodes (design D8).
-    final shown = _entranceCurved == null
+    final shown = (!_playsEntrance || _entranceCurved == null)
         ? card
         : _LiveEntryEntrance(
             animation: _entranceCurved!,
-            alignment: lbLiveEntryEntranceAlignment(_position),
+            alignment: lbLiveEntryEntranceAlignment(setting.position),
             child: card,
           );
 
@@ -736,13 +855,13 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     // rb-flutter-edge-to-edge-safe-area-audit — the entry rests in, and is dragged within, the
     // safe rect (`safe` is resolved at the top of this method).
     final inset = lbFloatingRestingInset(widget.config.inset, safe,
-        anchorsLeft: _position == LBFloatingEntryPosition.leftBottom);
+        anchorsLeft: setting.position == LBFloatingEntryPosition.leftBottom);
 
     if (!widget.config.draggable) {
       // 這個分支在 `position` 落地前**就已經**是一個帶顯式 `right` + `bottom` 的 `Positioned`
       // (不是裸卡片)，所以換邊只是換傳哪個具名參數 —— widget 型別不變、節點數不變、在 `Stack`
       // 中的參與方式不變 → `position` 在此模式一樣生效(design D3)。
-      final edge = lbLiveEntryEdgeInset(position: _position, inset: inset);
+      final edge = lbLiveEntryEdgeInset(position: setting.position, inset: inset);
       return Positioned(
         left: edge.left,
         right: edge.right,
@@ -756,7 +875,7 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
     // `lbLiveEntryEdgeInset` 一處，兩個分支共用。The pan recognizer only claims an actual drag,
     // so a clean TAP / CLOSE still reaches the FloatingWidgetView.
     final edge = lbLiveEntryEdgeInset(
-      position: _position,
+      position: setting.position,
       inset: inset,
       offset: _committed + _drag,
     );
@@ -773,7 +892,7 @@ class _LivebuyLiveEntryState extends State<LivebuyLiveEntry>
             cardSize: _cardSize,
             containerSize: lbFloatingDragContainerSize(MediaQuery.sizeOf(context), safe),
             inset: widget.config.inset,
-            position: _position, // clamp 的可拖曳方向必須跟著錨點換邊
+            position: setting.position, // clamp 的可拖曳方向必須跟著錨點換邊
           );
           _drag = Offset.zero;
         }),

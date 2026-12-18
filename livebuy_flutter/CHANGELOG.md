@@ -6,7 +6,33 @@ Format conforms to [pub.dev CHANGELOG guidelines](https://dart.dev/tools/pub/pac
 
 ## [Unreleased]
 
-（目前無待發項目——`2.22.0` 已於下方發布。）
+（目前無待發項目——`2.23.0` 已於下方發布。）
+
+## 2.23.0 - 2026-12-19
+
+> **三套件版號 lockstep minor，含 ⚠️ BREAKING（Dart 源碼層，只影響讀取 `LivebuyLiveEntryConfig.delaySeconds` 的 host，見下）。** 直播懸浮入口自動套用後台設定、沒有直播時可顯示影片；
+> 原生依賴升級：Android `tv.livebuy:livebuy` `4.36.0` → **`4.39.0`**、iOS podspec `~> 4.36` → **`~> 4.39`**、`Package.swift` `from: "4.36.0"` → **`from: "4.39.0"`**
+> （取得原生 core 的回前景設定刷新與 null 網址容忍；`v4.36.0..v4.39.0` 公開 API 皆為新增，橋接未見需改動，`moderationTermsMode` 仍只在 Dart 層）。**host 須三套件一起升到 `2.23.0`。**
+> 只改一個欄位的型別（設定該欄位的寫法不受影響）、不移除 API，所以判定 minor（比照 `2.22.0` 的 `hasChatProvider`、`2.10.0`、`2.11.0`、`2.20.0`、`2.21.0`）。
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`／`flutter analyze`）。**Flutter 沒有模擬器或真機的橋接整合驗證**；已對原生 `4.39.0` 做 plugin 編譯驗證（Android／iOS 皆 0 error，僅編譯層）；真機 e2e 尚未執行。
+
+### ⚠️ BREAKING
+
+- **`LivebuyLiveEntryConfig.delaySeconds` 由 `int`（預設 `3`）改為 `int?`（預設 `null`）**（`rb-flutter-live-entry-auto-apply-floating-setting`，Dart 源碼層）：
+  才分得出「host 沒填」與「host 明確填 3」。**設定該欄位的寫法不受影響**；**讀取該欄位並當 `int` 使用的程式會編譯失敗**，需處理 `null`。
+  `null` 時延遲跟後台設定走，再沒有則用內建 3 秒；明確寫入的值（含 `3`）優先於後台。只用 drop-in `LivebuyLiveEntry` 而不讀該欄位的 host 不受影響。
+
+### ⚠️ 升級後行為差異
+
+- **直播懸浮入口自動套用後台 `floating_setting`**（`livebuy_flutter_reference_ui`）：`enable`／`position`／`timing`／`delay` 由容器自己讀，host 不必再自己讀出來注入。
+  優先序：**host 明確填的值 > 後台設定 > 內建預設**。**預設落點可能改變：後端在商家沒設定時補入 `left_bottom`，沒有明確填 `position` 的既有 host 升級後入口可能由右下變左下；要維持右下請明確填 `position`。**
+  `enable` 只有明確為 `0`／`'0'`／`false` 才算關閉，關閉時不輪詢、不渲染；冷啟動第一輪若設定尚未就緒會先等（上限約 5 秒量級）；後台小數秒延遲保留小數；
+  設定換新後浮窗最多再等一輪（約 30 秒）才套用；縮小浮動預覽的 `position` 仍由 host 注入。
+- **沒有直播時浮窗可顯示影片**（`rb-flutter-live-entry-show-non-live-video`）：後端選出的最新／指定影片（回放、預告、已結束的直播），**有可播放網址就顯示**；
+  **LIVE 標籤只給 `type == 2` 且 `liveStatus == 1`**（顯示用副本逐欄複製並有欄位漂移保護）；外部平台直播（`liveStatus == 3`）以無 LIVE 標籤出現；
+  直播結束訊號只收直播浮窗、不收回放；後台 `live` 與 `video` 皆關閉時不發請求；點擊帶原物件。不想出現回放，請商家在後台關 `video`。
+- **回前景自動重抓 `/sdk/config`**（原生 core `4.39.0`）：限流 10 秒、失敗保留原值；事件 `source` 為 `"foreground"`；只帶 `shop_id`，不帶歸因欄位或 `lang`。
+  ⚠️ 會多一次請求，目前沒有 opt-out。同批容忍 `/sdk/widget/live` 的 `liveurl`／`playbackurl`／`cover` 為 `null`。
 
 ## 2.22.0 - 2026-12-17
 

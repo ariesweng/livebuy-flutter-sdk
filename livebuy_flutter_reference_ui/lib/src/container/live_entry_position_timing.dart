@@ -173,11 +173,20 @@ const int kLiveEntryDefaultDelaySeconds = 3;
 /// 入口出現前要等多久。[LBFloatingEntryTiming.immediate] 恆 `Duration.zero`——該模式下
 /// `delaySeconds` 完全無作用。`delay` 模式把秒轉成 [Duration]，並把 `<= 0` 的值(host 可能從
 /// JSON bag 撈到負數)收斂成 `Duration.zero`，而不是產生一個永遠不觸發或立刻觸發不了的排程。
-Duration lbLiveEntryAppearDelay(LBFloatingEntryTiming timing, int delaySeconds) {
+///
+/// [delaySeconds] 是 `num`(rb-flutter-live-entry-auto-apply-floating-setting)：後台 `delay` 的小數秒
+/// 與 host 的 `int` 都吃，**小數保留**(微秒精度，對齊 iOS / RN；Android 因公開 `Long` 簽章而截斷)。
+/// `<= 0`、`NaN`、`±Infinity` 一律收斂成 `Duration.zero`；過大值夾在 [kLiveEntryMaxDelaySeconds]，
+/// 避免 `Duration` 微秒溢位。
+Duration lbLiveEntryAppearDelay(LBFloatingEntryTiming timing, num delaySeconds) {
   if (timing != LBFloatingEntryTiming.delay) return Duration.zero;
-  if (delaySeconds <= 0) return Duration.zero;
-  return Duration(seconds: delaySeconds);
+  if (delaySeconds.isNaN || delaySeconds <= 0) return Duration.zero;
+  final seconds = math.min(delaySeconds.toDouble(), kLiveEntryMaxDelaySeconds);
+  return Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round());
 }
+
+/// 單次出現延遲的上限(秒)，只為擋 `Infinity` / 畸形大數字造成的 `Duration` 溢位，約 31 年。
+const double kLiveEntryMaxDelaySeconds = 1e9;
 
 /// 容器出現時機閘的**每個 timing 的基準初值**：`immediate` → `true`(入口一可顯示就畫，與本設定
 /// 落地前逐字相同)、`delay` → `false`(由排程翻起)。

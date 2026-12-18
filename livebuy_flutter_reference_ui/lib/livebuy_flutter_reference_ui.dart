@@ -123,7 +123,8 @@ export 'src/container/live_buy_widget.dart';
 // introduce-dropin-live-entry-container-flutter — the turnkey drop-in「現正直播」floating
 // ENTRY container (integration / assembly layer, parallel to LivebuyWidget / LivebuyPlayer;
 // Flutter parity of iOS / Android / RN). `LivebuyLiveEntry` auto-detects the shop's current
-// `liveStatus == 1` live (polling core `LivebuySDK.fetchLatestLive`) and floats a single
+// live — or, when there is none, the video the backend `floating_setting` picks (polling core
+// `LivebuySDK.fetchLatestLive`; shown when it has a playable URL) — and floats a single
 // entry card, reusing the existing `FloatingWidgetView` surface + the pure
 // `clampFloatingOffset` drag clamp. The state machine is the immutable `LiveEntryState` +
 // pure transitions. PURE assembly — zero new pixel surfaces, zero view-models, one-way dep

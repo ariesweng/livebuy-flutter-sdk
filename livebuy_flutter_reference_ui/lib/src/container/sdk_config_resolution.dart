@@ -119,3 +119,35 @@ VoidCallback startSdkConfigResolution({
     onGaveUp: onGaveUp,
   );
 }
+
+/// The cap (ms) on how long `LivebuyLiveEntry`'s FIRST poll round waits for the SDKConfig before
+/// giving up (rb-flutter-live-entry-auto-apply-floating-setting; parity iOS / Android / RN). The
+/// wait gives up once the sleeps taken so far reach this value, so the real worst case is the cap
+/// plus one schedule step (5500 ms). Deliberately far below the ~31.5 s theme wait: the entry must
+/// not be held back that long when the config never arrives.
+const int kLiveEntryFirstRoundConfigWaitCapMs = 5000;
+
+/// Waits on the shared retry schedule ([lbSdkConfigRetryDelayMs]: 100 / 200 / 400 / 800 ms, then
+/// 1000 ms) for the config to become readable, but gives up once the sleeps taken so far reach
+/// [capMs]. Returns whether the config was readable at the end. Probes FIRST, so an already-ready
+/// config returns with NO sleep (no timer, no extra suspension beyond the probe's own `await`).
+/// Pure given its deps (parity iOS / Android / RN `lbAwaitSdkConfigCapped`).
+Future<bool> lbAwaitSdkConfigCapped({
+  required int capMs,
+  required Future<bool> Function() isReady,
+  required Future<void> Function(Duration) sleep,
+  bool Function()? isCancelled,
+}) async {
+  var waited = 0;
+  for (var attempt = 0;; attempt++) {
+    final ready = await isReady();
+    if (ready || waited >= capMs || (isCancelled?.call() ?? false)) return ready;
+    final delay = lbSdkConfigRetryDelayMs(attempt);
+    if (delay == null) return false;
+    await sleep(Duration(milliseconds: delay));
+    // A cancel that lands DURING the sleep ends the wait before another probe is issued (the probe
+    // is a bridge read; nothing may be asked after the owner is gone).
+    if (isCancelled?.call() ?? false) return false;
+    waited += delay;
+  }
+}
