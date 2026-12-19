@@ -187,8 +187,9 @@ class LBConfigOptions {
   /// A pure Dart-side setting: captured into [LivebuySDK.moderationTermsMode]
   /// on every [LivebuySDK.configure] call (omitting it resets to
   /// [LBModerationTermsMode.sdkManaged]), NEVER sent over the `tv.livebuy/sdk`
-  /// method channel and never persisted. The released native pin (4.36.0) has
-  /// no `moderationTermsMode` parameter on `configure`.
+  /// method channel and never persisted. The native core has accepted a
+  /// `moderationTermsMode` parameter on `configure` since 4.37.0, but this
+  /// bridge does not forward it.
   final LBModerationTermsMode moderationTermsMode;
 
   const LBConfigOptions({
@@ -478,7 +479,8 @@ enum LBLocaleCode {
   zhCN('zh-CN'),
   en('en'),
   msMY('ms-MY'),
-  idID('id-ID');
+  idID('id-ID'),
+  thTH('th-TH');
 
   final String code;
   const LBLocaleCode(this.code);

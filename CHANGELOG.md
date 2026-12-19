@@ -14,7 +14,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-（目前無待發項目——`2.23.0` 已於下方發布，三套件共用版號 lockstep。）
+（目前無待發項目——`2.24.0` 已於下方發布，三套件共用版號 lockstep。）
+
+## 2.24.0 - 2026-12-19
+
+> **三套件版號 lockstep minor，無 BREAKING。** 新增第六語系泰文 `th-TH`；原生依賴升級：Android `tv.livebuy:livebuy` `4.39.0` → **`4.40.0`**、iOS podspec `~> 4.39` → **`~> 4.40`**、`Package.swift` `from: "4.39.0"` → **`from: "4.40.0"`**
+> （`4.40.0` 只新增泰文，皆為新增、無符號缺口）。**host 須三套件一起升到 `2.24.0`。**
+> **驗證範圍**：發版準備，`flutter test`／`flutter analyze`；**Flutter 沒有模擬器或真機的橋接整合驗證**，真機 e2e 尚未執行。
+
+### Added
+
+- `LBLocaleCode` 新增 `thTH`（`th-TH`，第六語系；`thai-language-flutter-core`）；`livebuy_flutter_reference_ui` 新增泰文字串表（166 個 key）與泰文 monthDay（`11 มิ.ย.`，公曆）。
+
+### Changed
+
+- 原生 pin 升到 `4.40.0`：host 在原生端取得泰文（裝置語言 `th` → `th-TH`、聊天室泰文句型、請求 `lang=th-TH`）。
+
+### ⚠️ 升級後行為差異
+
+- ⚠️ **泰文裝置、host 未指定語言時，介面語言由英文變泰文**：原生 `4.40.0` 起，裝置語言為泰文（`th`／`th-TH`／`th_TH`）且 host 沒有 `configure(lang:)`／`setLanguage` 時改用 `th-TH`（以前落到 `en`）。請求 `lang` 的送出規則不變（來自裝置語言對應或 host 指定時才送）。要維持英文請明確指定語言；裸碼 `th` 傳給 `configure(lang:)` 不被接受，請用 `th-TH`。
+- ⚠️ **泰文字串表有 75 個 key 為自行翻譯、未經母語者審**（待審清單見 parity-debt-ledger #69）；上線前建議請泰文母語者確認。
 
 ## 2.23.0 - 2026-12-19
 

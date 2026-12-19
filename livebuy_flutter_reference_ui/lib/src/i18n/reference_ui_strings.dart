@@ -22,6 +22,7 @@ import 'reference_ui_language.dart';
 import 'strings_en.dart';
 import 'strings_id_id.dart';
 import 'strings_ms_my.dart';
+import 'strings_th_th.dart';
 import 'strings_zh_cn.dart';
 import 'strings_zh_tw.dart';
 
@@ -38,6 +39,7 @@ abstract final class ReferenceUIStrings {
     'en': en,
     'ms-MY': msMY,
     'id-ID': idID,
+    'th-TH': thTH,
   };
 
   /// Look up [key] in the CURRENT reference-ui language and substitute `{name}` placeholders. A
@@ -83,7 +85,7 @@ abstract final class ReferenceUIStrings {
   // MARK: - Locale-aware month/day (design.md D8)
   //
   // Same output as iOS (`DateFormatter` CLDR `MMMd`) / Android (ICU `getInstanceForSkeleton("MMMd")`)
-  // / RN (fixed table): zh-TW / zh-CN `6月11日`, en `Jun 11`, ms-MY / id-ID `11 Jun`. Fixed CLDR
+  // / RN (fixed table): zh-TW / zh-CN `6月11日`, en `Jun 11`, ms-MY / id-ID `11 Jun`, th-TH `11 มิ.ย.` (Gregorian). Fixed CLDR
   // abbreviated month names (identical to RN's table) instead of the `intl` package's locale data,
   // so the four platforms stay byte-identical without a new dependency.
 
@@ -95,6 +97,9 @@ abstract final class ReferenceUIStrings {
   ];
   static const List<String> _idMonths = [
     'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des', //
+  ];
+  static const List<String> _thMonths = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.', //
   ];
 
   /// Days in [month] of a leap year (2/29 stays valid — the year is not displayed).
@@ -110,6 +115,8 @@ abstract final class ReferenceUIStrings {
         return '$day ${_msMonths[month - 1]}';
       case 'id-ID':
         return '$day ${_idMonths[month - 1]}';
+      case 'th-TH':
+        return '$day ${_thMonths[month - 1]}';
       default:
         // zh-TW / zh-CN (and any unknown code, which the notifier never produces).
         return '$month月$day日';

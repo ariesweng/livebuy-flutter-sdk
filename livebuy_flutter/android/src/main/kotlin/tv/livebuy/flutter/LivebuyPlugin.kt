@@ -389,7 +389,7 @@ class LivebuyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
             }
             "getLanguage" -> {
                 // i18n-language-source-flutter-core: native current language
-                // (always one of zh-TW / zh-CN / en / ms-MY / id-ID; safe before
+                // (always one of zh-TW / zh-CN / en / ms-MY / id-ID / th-TH; safe before
                 // configure). Requires an Android core that ships
                 // `LivebuySDK.currentLanguage` (android-v4.29.0+; the bridge pins
                 // tv.livebuy:livebuy 4.29.0, bridge-native-pin-4-29-0-core).

@@ -26,8 +26,8 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:livebuy_flutter/livebuy_flutter.dart';
 
-/// The 5 supported reference-ui languages (= core `LBLocaleCode` codes).
-const List<String> referenceUILanguages = ['zh-TW', 'zh-CN', 'en', 'ms-MY', 'id-ID'];
+/// The 6 supported reference-ui languages (= core `LBLocaleCode` codes).
+const List<String> referenceUILanguages = ['zh-TW', 'zh-CN', 'en', 'ms-MY', 'id-ID', 'th-TH'];
 
 /// Fallback language (`rb-flutter-i18n-fallback-en`: `en`, aligned with the core's last-resort
 /// fallback): the missing-key table fallback, the normalisation target for unknown codes, and the

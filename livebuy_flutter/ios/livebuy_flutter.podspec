@@ -40,7 +40,9 @@ Flutter plugin for Livebuy live-shopping SDK (iOS & Android).
   #
   # `LivebuyPlugin.swift` `import LivebuySDK` and calls `Livebuy.configure(...)`,
   # so this pod must link the core `LivebuySDK` XCFramework to fully COMPILE.
-  # `~> 4.39` = CocoaPods optimistic operator, [4.39.0, 5.0.0) — floor 4.39.0 (rn-flutter-release-prep-rn-2-20-0-flutter-2-23-0: raised from 4.36 so Flutter hosts
+  # `~> 4.40` = CocoaPods optimistic operator, [4.40.0, 5.0.0) — floor raised from 4.39 (rn-flutter-release-prep-rn-2-21-0-flutter-2-24-0): 4.40.0 only adds Thai `th-TH` (additive, no symbol gap);
+  # raised so Flutter hosts receive Thai on the native side (device language `th` → `th-TH`, Thai chat-room phrases, request `lang=th-TH`).
+  # Previous floor 4.39 — `~> 4.39` = [4.39.0, 5.0.0) — floor 4.39.0 (rn-flutter-release-prep-rn-2-20-0-flutter-2-23-0: raised from 4.36 so Flutter hosts
   # receive the 4.39.0 core behaviour — foreground `/sdk/config` refresh, null-tolerant `/sdk/widget/live` URLs; not a symbol gap, 4.37.0–4.39.0 are additive in core).
   # Previous floor 4.36.0 (flutter-native-pin-4-36-0-core:
   # the plugin calls `Livebuy.reportComment` / `blockUser` / `unblockUser` / `fetchBlockedUsers` / `isOwnAuthorKey(_:)`, reads
@@ -82,7 +84,7 @@ Flutter plugin for Livebuy live-shopping SDK (iOS & Android).
   # explicitly — the `:podspec` line above (or a Livebuy spec repo listed first in
   # the Podfile's `source` lines).
   # ───────────────────────────────────────────────────────────────────────────
-  s.dependency 'LivebuySDK', '~> 4.39'
+  s.dependency 'LivebuySDK', '~> 4.40'
 
   # Flutter.framework does not contain an i386 slice, which is specific to iOS.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
