@@ -1374,7 +1374,7 @@ class LBVideoItem {
         liveurl: (map['liveurl'] as String?) ?? '',
         playbackurl: (map['playbackurl'] as String?) ?? '',
         previewTime: (map['previewTime'] as String?) ?? '',
-        showStock: (map['showStock'] as bool?) ?? false,
+        showStock: (map['showStock'] as bool?) ?? true,
         goods: LBFeaturedGood.fromMapOrNull(map['goods']),
       );
 }

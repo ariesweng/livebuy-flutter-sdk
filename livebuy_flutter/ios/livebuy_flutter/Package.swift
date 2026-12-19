@@ -17,7 +17,8 @@
 //   • CI (flutter-bridge-build.yml) + local dev (example bootstrap) export
 //     LIVEBUY_SDK_LOCAL_PATH=<repo>/ios to compile against monorepo source.
 //   • Published consumers (no env var) resolve LivebuySDK from the distribution
-//     repo over Git. Floor 4.40.0 (rn-flutter-release-prep-rn-2-21-0-flutter-2-24-0): raised from 4.39.0 — 4.40.0 only adds Thai `th-TH`
+//     repo over Git. Floor 4.40.1 (rn-flutter-release-prep-rn-2-21-1-flutter-2-24-1): raised from 4.40.0 — 4.40.1 is a patch (core `show_stock` missing-value default now visible, no symbol gap).
+//     Previous floor 4.40.0 (rn-flutter-release-prep-rn-2-21-0-flutter-2-24-0): raised from 4.39.0 — 4.40.0 only adds Thai `th-TH`
 //     (additive, no symbol gap) so Flutter hosts receive Thai on the native side (device language `th` → `th-TH`, Thai chat-room phrases, request `lang=th-TH`).
 //     Previous floor 4.39.0 (rn-flutter-release-prep-rn-2-20-0-flutter-2-23-0): raised from 4.36.0 so Flutter hosts receive the 4.39.0 core
 //     behaviour (foreground `/sdk/config` refresh, null-tolerant `/sdk/widget/live` URLs); not a symbol gap, 4.37.0–4.39.0 are additive in core.
@@ -46,7 +47,7 @@ let livebuySDKDependency: Package.Dependency = {
     return .package(
         name: "LivebuySDK",
         url: "https://github.com/ariesweng/livebuy-ios-sdk.git",
-        from: "4.40.0"
+        from: "4.40.1"
     )
 }()
 

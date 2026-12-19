@@ -14,7 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-（目前無待發項目——`2.24.0` 已於下方發布，三套件共用版號 lockstep。）
+（目前無待發項目——`2.24.1` 已於下方發布，三套件共用版號 lockstep。）
+
+## 2.24.1 - 2026-12-19
+
+> **三套件版號 lockstep patch，無 BREAKING。** 原生依賴升級：Android `tv.livebuy:livebuy` `4.40.0` → **`4.40.1`**、`Package.swift` `from: "4.40.0"` → **`from: "4.40.1"`**（iOS podspec 維持 `~> 4.40`，host 的 Podfile 若用 `:podspec` URL 請指到 `v4.40.1`）。
+> `4.40.1` 只修 core 的 `show_stock` 缺值預設，無符號缺口。**host 須三套件一起升到 `2.24.1`。**
+> **驗證範圍**：發版準備，`flutter test`／`flutter analyze`；**Flutter 沒有模擬器或真機的橋接整合驗證**，真機 e2e 尚未執行。
+
+### Fixed
+
+- `LBVideoItem.fromMap`：原生 map 缺 `showStock` 鍵（或為 null／非布林）時，預設由 `false`（隱藏庫存）改為 `true`（顯示庫存）；明確 `false` 仍為 `false`（`show-stock-missing-default-visible-rn-flutter-core`）。
+
+### Changed
+
+- 原生 pin 升到 `4.40.1`：host 在原生端取得 core 的 `show_stock` 缺值預設顯示的修正。
+
+### ⚠️ 升級後行為差異
+
+- ⚠️ **後端回應缺 `show_stock` 欄位（例如舊後端）時，庫存數字由隱藏變為顯示。** 正常後端恆送該欄位，行為不變；後端明確送 `0` 仍隱藏。要隱藏請在後台關閉「顯示庫存」。
 
 ## 2.24.0 - 2026-12-19
 
