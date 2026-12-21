@@ -9,7 +9,7 @@ import 'package:livebuy_flutter_ui/livebuy_flutter_ui.dart' show LBUIOptions;
 // ReferenceUITheme — reference-ui (pixel layer) resolved palette + tokens.
 //
 // Spec: `reference-ui-rendering/spec.md`
-//   § "Flutter Reference-UI 主題解析合併序 sdkConfig.theme > host options > minimal palette"
+//   § "Flutter Reference-UI 主題解析合併序 host options > sdkConfig.theme > minimal palette"
 // Design: rb-flutter-scaffold design.md D2.
 //
 // Flutter parity of iOS `ReferenceUITheme` / `ReferenceUIThemeResolver` and
@@ -24,8 +24,9 @@ import 'package:livebuy_flutter_ui/livebuy_flutter_ui.dart' show LBUIOptions;
 //
 // They ARE interpreted — but in a SECOND, NARROWER step that runs AFTER this resolver and
 // ONLY on the widget surfaces: `ReferenceUIWidgetEmbedTheme.derive`
-// (`reference_ui_widget_embed_theme.dart`, contract `widget-embed-colors`). Effective
-// priority becomes: `sdkConfig.theme` > widget colors > `LBUIOptions` > minimal palette.
+// (`reference_ui_widget_embed_theme.dart`, contract `widget-embed-colors`). They only
+// touch `background` / `text`, which the host has no input for, so the host-over-core order
+// of this resolver is unaffected.
 //
 // The minimal-palette fallback values are sourced from the design reference
 // `design/templates/minimal/*.jsx` (same source & values as iOS / Android):
@@ -39,7 +40,7 @@ import 'package:livebuy_flutter_ui/livebuy_flutter_ui.dart' show LBUIOptions;
 /// with, plus a couple of layout tokens. Produced by [ReferenceUIThemeResolver].
 class ReferenceUITheme {
   /// Brand / action accent (e.g. the LIVE badge, primary CTA). Resolved from
-  /// `sdkConfig.theme.primaryColor` > `LBUIOptions.theme.primaryColor` >
+  /// `LBUIOptions.theme.primaryColor` > `sdkConfig.theme.primaryColor` >
   /// minimal palette accent.
   final Color accent;
 
@@ -53,7 +54,7 @@ class ReferenceUITheme {
   final double cornerRadius;
 
   /// Global font scale (1.0 = unscaled). Resolved from
-  /// `sdkConfig.theme.fontScale` > `LBUIOptions.theme.fontScale` > 1.0.
+  /// `LBUIOptions.theme.fontScale` > `sdkConfig.theme.fontScale` > 1.0.
   final double fontScale;
 
   const ReferenceUITheme({
@@ -124,6 +125,9 @@ Color? colorFromHex(String? rawValue) {
     s = s.split('').map((c) => '$c$c').join();
   }
   if (s.length != 6) return null;
+  // The WHOLE string must be 6 ASCII hex digits: `int.tryParse(radix: 16)` alone also accepts a
+  // sign (`-12345`, `+12345`). Identical rule on iOS / Android / RN / Flutter.
+  if (!RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(s)) return null;
 
   final rgb = int.tryParse(s, radix: 16);
   if (rgb == null) return null;
@@ -135,10 +139,10 @@ Color? colorFromHex(String? rawValue) {
 /// NO implicit global side effects, never reads a widget `BuildContext`.
 ///
 /// Merge order (high → low):
-///   `coreTheme` (sdkConfig.theme) > `hostOptions.theme` > minimal palette
+///   `hostOptions.theme` > `coreTheme` (sdkConfig.theme) > minimal palette
 ///
-/// Each token resolves INDEPENDENTLY through the chain — a core theme that
-/// supplies only `primaryColor` still lets `fontScale` fall through to host /
+/// Each token resolves INDEPENDENTLY through the chain — a host theme that
+/// supplies only `primaryColor` still lets `fontScale` fall through to core /
 /// minimal. This is intentional per-field merge (not all-or-nothing), exactly
 /// like iOS / Android.
 ///
@@ -150,8 +154,8 @@ class ReferenceUIThemeResolver {
 
   /// Resolve the effective reference-ui theme from the three sources.
   ///
-  /// - [coreTheme]: `sdkConfig.theme` (core global theme), highest priority.
-  /// - [hostOptions]: the host-supplied `LBUIOptions` (its `.theme`), middle.
+  /// - [hostOptions]: the host-supplied `LBUIOptions` (its `.theme`), highest priority.
+  /// - [coreTheme]: `sdkConfig.theme` (core global theme), middle.
   /// - [fallback]: the lowest-priority palette (default: minimal).
   static ReferenceUITheme resolve({
     LBSdkTheme? coreTheme,
@@ -161,14 +165,14 @@ class ReferenceUIThemeResolver {
     final base = fallback ?? ReferenceUIThemePalette.minimal;
     final hostTheme = hostOptions?.theme;
 
-    // primaryColor → accent (per-field chain: core > host > fallback).
+    // primaryColor → accent (per-field chain: host > core > fallback).
     final accent =
-        _firstColor([coreTheme?.primaryColor, hostTheme?.primaryColor]) ??
+        _firstColor([hostTheme?.primaryColor, coreTheme?.primaryColor]) ??
             base.accent;
 
-    // fontScale (double on the wire) → double (core > host > fallback).
+    // fontScale (double on the wire) → double (host > core > fallback).
     final fontScale =
-        _firstFontScale([coreTheme?.fontScale, hostTheme?.fontScale]) ??
+        _firstFontScale([hostTheme?.fontScale, coreTheme?.fontScale]) ??
             base.fontScale;
 
     // background / text / cornerRadius have no core/host wire field today, so

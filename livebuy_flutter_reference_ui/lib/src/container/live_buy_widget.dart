@@ -116,6 +116,16 @@ class LivebuyWidgetConfig {
   /// `LivebuyWidgetConfig.live`.
   final bool live;
 
+  /// Host's explicit widget text color (6-digit hex, `#` optional). Overrides the backend
+  /// `widget_color` result on the carousel / grid surfaces only (floating / minimized and
+  /// every other surface are unaffected). `null` / `""` / unparseable → no override. No
+  /// contrast check, no transparency. Reference-ui only — NOT part of `LBUIOptions`.
+  final String? widgetTextColor;
+
+  /// Host's explicit widget background color; same semantics as [widgetTextColor] and
+  /// overrides the backend `widget_bgcolor` result.
+  final String? widgetBackgroundColor;
+
   const LivebuyWidgetConfig({
     this.sdkConfig,
     this.hostOptions,
@@ -128,6 +138,8 @@ class LivebuyWidgetConfig {
     this.listRefreshInterval = const Duration(seconds: 30),
     this.design = const MinimalDesign(),
     this.live = true,
+    this.widgetTextColor,
+    this.widgetBackgroundColor,
   });
 }
 
@@ -365,6 +377,10 @@ class _LivebuyWidgetState extends State<LivebuyWidget> {
       // Host-facing header opt-out (rb-flutter-widget-carousel-header-visibility) — raw
       // forward; only the carousel-mode surface consumes it.
       showsHeader: widget.config.showsHeader,
+      // Host widget color override (widget-embed-colors-host-override-reference-ui) — raw
+      // forward; the card-bearing surfaces apply it after the `/sdk/widget` derivation.
+      widgetTextColor: widget.config.widgetTextColor,
+      widgetBackgroundColor: widget.config.widgetBackgroundColor,
     );
     final design = widget.config.design;
     final overlay = widget.mode == WidgetContainerMode.grid

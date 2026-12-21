@@ -14,7 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-（目前無待發項目——`2.24.1` 已於下方發布，三套件共用版號 lockstep。）
+（目前無待發項目——`2.25.0` 已於下方發布，三套件共用版號 lockstep。）
+
+## 2.25.0 - 2026-12-21
+
+> **三套件版號 lockstep minor，無型別 BREAKING，有 ⚠️ 升級後行為差異。** 只動 `livebuy_flutter_reference_ui`（Dart 層）；原生依賴不變（Android `tv.livebuy:livebuy` 維持 `4.40.1`、`Package.swift` 維持 `from: "4.40.1"`，core 本輪沒有變更）。**host 須三套件一起升到 `2.25.0`。**
+> **驗證範圍**：來源 change 經獨立驗收（`flutter test`）；**Flutter 沒有模擬器或真機的橋接整合驗證**，真機 e2e 尚未執行。
+
+### Added
+
+- `LivebuyWidgetConfig` 新增選填 `widgetTextColor`／`widgetBackgroundColor`：host 可覆寫輪播與影音商城的文字色與背景色（host > 後台 `widget_color`／`widget_bgcolor` > 內建預設；不影響懸浮窗、縮小窗與播放器；不檢查對比度、不支援透明）。
+
+### Changed
+
+- ⚠️ 主色與字級合併順序改為 host > 後台 `sdkConfig.theme` > 內建預設（原為後台優先）。目前正式機沒有商家設定 `sdkConfig.theme`，實際不受影響。
+- ⚠️ 色碼解析統一為整串 ASCII 十六進位（3 碼縮寫或 6 碼，可有 `#`、去頭尾空白）；帶正負號等怪字串視為沒給，與 iOS／Android／RN 一致。
 
 ## 2.24.1 - 2026-12-19
 

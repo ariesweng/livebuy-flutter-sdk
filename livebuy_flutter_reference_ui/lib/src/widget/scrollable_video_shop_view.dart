@@ -87,6 +87,11 @@ class ScrollableVideoShopView extends StatefulWidget {
   /// RAW `widget_bgcolor` — same pass-through contract as [widgetColor].
   final String? widgetBgcolor;
 
+  /// HOST widget text / background override — PASS-THROUGH like [widgetColor]: forwarded
+  /// VERBATIM to the wrapped [VideoShopGridView], which owns the single derivation point.
+  final String? widgetTextColor;
+  final String? widgetBackgroundColor;
+
   /// PASS-THROUGH parameter, same contract as [productCard] / [widgetColor]: this
   /// wrapper decides nothing about loading state itself — it just forwards
   /// `WidgetModel.isInitialLoading` verbatim to the wrapped [VideoShopGridView],
@@ -108,6 +113,8 @@ class ScrollableVideoShopView extends StatefulWidget {
     this.productCard,
     this.widgetColor = 1,
     this.widgetBgcolor,
+    this.widgetTextColor,
+    this.widgetBackgroundColor,
     this.isInitialLoading = false,
     this.onTapVideo,
     this.onLoadMore,
@@ -163,6 +170,8 @@ class _ScrollableVideoShopViewState extends State<ScrollableVideoShopView> {
           // point (rb-flutter-widget-embed-colors FD4).
           widgetColor: widget.widgetColor,
           widgetBgcolor: widget.widgetBgcolor,
+          widgetTextColor: widget.widgetTextColor,
+          widgetBackgroundColor: widget.widgetBackgroundColor,
           // Loading-placeholder state forwarded RAW — the wrapped grid owns the single
           // rendering point (rb-flutter-widget-loading-placeholder).
           isInitialLoading: widget.isInitialLoading,

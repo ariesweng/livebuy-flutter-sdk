@@ -1758,7 +1758,7 @@ class _LivebuyPlayerState extends State<LivebuyPlayer>
 
   /// Resolved core theme (`sdkConfig.theme`), fetched async in [initState]; null → minimal
   /// fallback (the resolver's default), the safe degradation until the fetch completes / if it
-  /// fails. The whole `sdkConfig.theme > host options > minimal` order is preserved.
+  /// fails. The whole `host options > sdkConfig.theme > minimal` order is preserved.
   LBSdkTheme? _coreTheme;
 
   /// Cancels the [_loadCoreTheme] retry loop (rb-flutter-container-sdk-config-retry).

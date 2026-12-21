@@ -133,10 +133,14 @@ class VideoShopGridView extends StatelessWidget {
   /// `_footer()` / the label helpers) that a `build()`-local shadow would silently miss
   /// (design FD1). When nothing is configured this EQUALS [resolvedTheme], keeping the
   /// existing goldens byte-identical.
-  ReferenceUITheme get theme => ReferenceUIWidgetEmbedTheme.derive(
-        resolvedTheme,
-        widgetColor,
-        widgetBgcolor,
+  ReferenceUITheme get theme => ReferenceUIWidgetEmbedTheme.applyHostOverride(
+        ReferenceUIWidgetEmbedTheme.derive(
+          resolvedTheme,
+          widgetColor,
+          widgetBgcolor,
+        ),
+        widgetTextColor,
+        widgetBackgroundColor,
       );
 
   /// The republished read-only widget video snapshot (the grid cells —
@@ -203,6 +207,14 @@ class VideoShopGridView extends StatelessWidget {
   /// unconditionally, so it is the majority state rather than a rare one).
   final String? widgetBgcolor;
 
+  /// HOST override of the widget text color (6-digit hex), applied AFTER [widgetColor]'s
+  /// derivation via [ReferenceUIWidgetEmbedTheme.applyHostOverride]. `null` / `""` /
+  /// unparseable → no override (`widget-embed-colors-host-override-reference-ui`).
+  final String? widgetTextColor;
+
+  /// HOST override of the widget background color; same semantics as [widgetTextColor].
+  final String? widgetBackgroundColor;
+
   /// Whether the widget content's FIRST page fetch is currently in flight
   /// (`WidgetModel.isInitialLoading`, widget-loading-placeholder,
   /// rb-flutter-widget-loading-placeholder). `true` → the 2-col grid / footer
@@ -222,6 +234,8 @@ class VideoShopGridView extends StatelessWidget {
     this.productCard,
     this.widgetColor = 1,
     this.widgetBgcolor,
+    this.widgetTextColor,
+    this.widgetBackgroundColor,
     this.onTapVideo,
     this.onLoadMore,
     this.maxCards = _maxGridCards,

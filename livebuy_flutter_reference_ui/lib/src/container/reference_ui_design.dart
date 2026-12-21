@@ -531,6 +531,12 @@ class WidgetSurfaceContext {
   /// header concept there). Mirrors iOS / Android / RN's identically-named field.
   final bool showsHeader;
 
+  /// Host's explicit widget text / background color (6-digit hex), applied by the carousel
+  /// / grid surfaces AFTER the `/sdk/widget` derivation (widget-embed-colors host
+  /// override). `null` → none.
+  final String? widgetTextColor;
+  final String? widgetBackgroundColor;
+
   const WidgetSurfaceContext({
     required this.template,
     required this.theme,
@@ -540,6 +546,8 @@ class WidgetSurfaceContext {
     required this.onSeeMore,
     required this.onLoadMore,
     this.showsHeader = true,
+    this.widgetTextColor,
+    this.widgetBackgroundColor,
   });
 }
 
@@ -915,6 +923,8 @@ class MinimalDesign extends ReferenceUIDesign {
         // Host-facing header opt-out (rb-flutter-widget-carousel-header-visibility) — raw
         // forward; WidgetOverlayView applies it only to the carousel-mode branch.
         showsHeader: c.showsHeader,
+        widgetTextColor: c.widgetTextColor,
+        widgetBackgroundColor: c.widgetBackgroundColor,
       );
 
   /// The minimize floating-preview card — the existing family-5 `FloatingWidgetView`.

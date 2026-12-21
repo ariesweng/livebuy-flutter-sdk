@@ -204,6 +204,12 @@ class WidgetOverlayView extends StatefulWidget {
   /// has no header concept (D4). Mirrors iOS / Android / RN's identically-named field.
   final bool showsHeader;
 
+  /// HOST override of the widget text / background color (6-digit hex), forwarded RAW to
+  /// the two card-bearing surfaces only (carousel / grid); floating / minimized never
+  /// receive them (`widget-embed-colors-host-override-reference-ui`). `null` → none.
+  final String? widgetTextColor;
+  final String? widgetBackgroundColor;
+
   /// Floating / minimized close → host → core `simulateClose()` / dismiss. The host
   /// self-manages re-mount; this layer NEVER re-mounts itself.
   final VoidCallback? onClose;
@@ -221,6 +227,8 @@ class WidgetOverlayView extends StatefulWidget {
     this.onLoadMore,
     this.onSeeMore,
     this.showsHeader = true,
+    this.widgetTextColor,
+    this.widgetBackgroundColor,
     this.onClose,
     this.onExpand,
   });
@@ -312,6 +320,8 @@ class _WidgetOverlayViewState extends State<WidgetOverlayView> {
           // single derivation point (`ReferenceUIWidgetEmbedTheme.derive`), never here.
           widgetColor: m.widgetColor,
           widgetBgcolor: m.widgetBgcolor,
+          widgetTextColor: widget.widgetTextColor,
+          widgetBackgroundColor: widget.widgetBackgroundColor,
           // Turnkey carousel SCROLLS horizontally over ALL videos (parity iOS
           // ScrollableCarouselView); the embedded/golden CarouselView default stays windowed.
           scrollable: true,
@@ -340,6 +350,8 @@ class _WidgetOverlayViewState extends State<WidgetOverlayView> {
           // which owns the single derivation point.
           widgetColor: m.widgetColor,
           widgetBgcolor: m.widgetBgcolor,
+          widgetTextColor: widget.widgetTextColor,
+          widgetBackgroundColor: widget.widgetBackgroundColor,
           // First-page fetch in flight → forwarded through the scroll wrapper to the
           // grid it wraps, which owns the single loading-placeholder rendering point
           // (widget-loading-placeholder, rb-flutter-widget-loading-placeholder).
